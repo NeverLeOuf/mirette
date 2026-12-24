@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0e1416">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<title>Mirette</title>
+<style>
+:root{--fond:#0e1416;--plan:#1a2326;--leve:#263236;--texte:#eaf0ef;--doux:#a3b1b1;--viseur:#f5c531;--direct:#ff4a3d;
+  --sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px);--sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px)}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:var(--fond);color:var(--texte);overflow:hidden;overscroll-behavior:none;
+  font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:3px solid var(--viseur);outline-offset:3px}
+[hidden]{display:none!important}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:var(--fond)}
+/* Écran d'accueil et messages */
+#accueil{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end;gap:14px;background:var(--fond);
+  padding:calc(24px + var(--st)) calc(24px + var(--sr)) calc(28px + var(--sb)) calc(24px + var(--sl))}
+#oeil{flex:1;min-height:0;display:grid;place-items:center}
+#oeil svg{width:min(56vw,38vh);height:auto}
+#paupiere{animation:cligne 5s infinite;transform-origin:60px 60px}
+@keyframes cligne{0%,94%,100%{transform:none}97%{transform:scaleY(.06)}}
+h1{font-size:30px;line-height:1.12;font-weight:680;letter-spacing:-.02em;text-wrap:balance}
+#accueil p{color:var(--doux);max-width:44ch}
+.plein{min-height:58px;padding:0 22px;border-radius:18px;background:var(--viseur);color:#1b1600;font-weight:650;font-size:17px}
+.plein:active{filter:brightness(.9)}
+/* Commandes */
+#haut{position:fixed;top:calc(14px + var(--st));left:calc(14px + var(--sl));right:calc(14px + var(--sr));display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+#etat{display:flex;align-items:center;gap:9px;padding:9px 15px 9px 12px;border-radius:99px;background:rgba(14,20,22,.78);font-weight:600;font-size:15px}
+#etat i{width:10px;height:10px;border-radius:50%;background:var(--doux);transition:background .2s}
+#etat.direct i{background:var(--direct)}#etat.apercu i{background:var(--viseur)}
+#sens{position:fixed;left:0;right:0;bottom:calc(112px + var(--sb));text-align:center;color:var(--doux);font-size:15px;padding:0 24px}
+@media (orientation:landscape){#sens{display:none}}
+#bas{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;gap:12px;padding:16px 16px calc(20px + var(--sb))}
+#bas button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;width:92px;height:74px;border-radius:20px;background:rgba(14,20,22,.78);font-size:13px;font-weight:560}
+#bas button:active{background:var(--leve)}
+#bas button[aria-pressed=true]{background:var(--viseur);color:#1b1600}
+#bas svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+/* Écran noir : les pixels OLED sont éteints */
+#noir{position:fixed;inset:0;background:#000;display:grid;place-items:center;color:#5d6868;text-align:center;font-size:15px;padding:30px}
+#noir span{transition:opacity 1.2s;max-width:26ch}
+#noir.nuit span{opacity:0}
+@media (prefers-reduced-motion:reduce){#paupiere{animation:none}}
+@media (orientation:landscape) and (max-height:520px){
+  #accueil{display:grid;grid-template-columns:1fr 1.2fr;grid-auto-rows:min-content;column-gap:32px;align-content:center}
+  #oeil{grid-row:1/9}#oeil svg{width:auto;height:52vh}
+  #bas{left:auto;top:0;flex-direction:column;padding:16px calc(16px + var(--sr)) 16px 16px}
+}
+</style>
+</head>
+<body>
+<video id="vue" playsinline muted autoplay hidden></video>
+<div id="haut" hidden><div id="etat" role="status"><i></i><span></span></div></div>
+<p id="sens" hidden>Couche le téléphone pour une image large.</p>
+<div id="bas" hidden>
+  <button id="tourner"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.3l1.7-1.8M20 20v-4.5h-4.5"/></svg>Retourner</button>
+  <button id="lampe" aria-pressed="false" hidden><svg viewBox="0 0 24 24"><path d="M13 2 5 13.5h6L10 22l9-12.5h-6.5z"/></svg>Lampe</button>
+  <button id="eteindre"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg>Écran noir</button>
+</div>
+<main id="accueil">
+  <div id="oeil"><svg viewBox="0 0 120 120" aria-hidden="true">
+    <g fill="none" stroke="#f5c531" stroke-width="3.4" stroke-linecap="round"><path d="M8 30V16a8 8 0 0 1 8-8h14M90 8h14a8 8 0 0 1 8 8v14M112 90v14a8 8 0 0 1-8 8H90M30 112H16a8 8 0 0 1-8-8V90"/></g>
+    <g id="paupiere"><path d="M22 60c10-17 23-25 38-25s28 8 38 25c-10 17-23 25-38 25S32 77 22 60z" fill="#eaf0ef"/><circle cx="60" cy="60" r="17" fill="#0e1416"/><circle cx="66" cy="54" r="5" fill="#eaf0ef"/></g>
+  </svg></div>
+  <h1 id="titre">Ce téléphone devient la caméra du PC</h1>
+  <p id="texte">L'image va directement à ton PC, sans passer par internet.</p>
+  <button class="plein" id="ouvrir">Ouvrir la caméra</button>
+</main>
+<div id="noir" hidden><span>La caméra continue.<br>Touche l'écran pour revenir.</span></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} } };
+const hash = new URLSearchParams(location.hash.slice(1)).get('k');
+if (hash) store.set('cle', hash);
+const key = hash || store.get('cle') || '';
+
+let want = { live: true, cam: '', w: 1920, h: 1080, fps: 30, zoom: null, ev: 0, torch: false };
+let pc, chan, sender, stream, track, open = '', cams = [], lock, battery, started = false, retry = 0, timer, lastErr = '', encodeMs = 0;
+
+const name = () => {
+  const u = navigator.userAgent;
+  if (/iPhone/.test(u)) return 'iPhone';
+  if (/iPad/.test(u) || (/Mac/.test(u) && navigator.maxTouchPoints > 1)) return 'iPad';
+  const m = /Android [\d.]+; ([^;)]+)/.exec(u);
+  return m && m[1].trim() !== 'K' ? m[1].trim() : /Android/.test(u) ? 'Android' : 'Navigateur';
+};
+
+function screen(title, text, button) {
+  $('titre').textContent = title; $('texte').textContent = text;
+  $('ouvrir').textContent = button || ''; $('ouvrir').hidden = !button;
+  $('accueil').hidden = false; $('vue').hidden = $('haut').hidden = $('bas').hidden = $('sens').hidden = true; bright();
+}
+function state(text, live) { $('etat').lastElementChild.textContent = text; $('etat').className = live || ''; }
+
+function say() {
+  if (!chan || chan.readyState !== 'open') return;
+  const c = track?.getCapabilities?.() || {}, r = x => x && x.max > x.min ? [x.min, x.max, x.step || 0.1] : null;
+  chan.send(JSON.stringify({ cams, cam: open, torch: !!c.torch, zoom: r(c.zoom), ev: r(c.exposureCompensation),
+    battery: battery?.level ?? null, charging: !!battery?.charging, encode_ms: encodeMs, hidden: document.hidden, error: lastErr }));
+}
+
+/* Caméra ---------------------------------------------------------------- */
+function close() { stream?.getTracks().forEach(t => t.stop()); stream = track = null; open = ''; $('vue').srcObject = null; }
+
+async function camera() {
+  const size = { width: { ideal: want.w }, height: { ideal: want.h }, frameRate: { ideal: want.fps } };
+  const pick = want.cam && cams.some(c => c.id === want.cam) ? { deviceId: { exact: want.cam } } : { facingMode: 'environment' };
+  close(); // beaucoup de téléphones refusent deux objectifs à la fois
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...pick, ...size } });
+  track = stream.getVideoTracks()[0];
+  track.contentHint = 'motion';
+  open = track.getSettings().deviceId || want.cam || '?';
+  // Le téléphone peut nous retirer la caméra (appel, autre application) : on la reprend dès que possible.
+  track.onended = () => { if (track) { close(); apply(); } };
+  const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const n = { front: 0, back: 0 };
+  cams = list.map((d, i) => {
+    const front = /front|avant|user/i.test(d.label), known = front || /back|arri|rear|environment/i.test(d.label), k = front ? 'front' : 'back';
+    if (known) n[k]++;
+    // Android donne « camera2 0, facing back » : illisible. Les noms d'iOS sont déjà clairs.
+    const raw = /camera2? ?\d|facing/i.test(d.label);
+    const label = !d.label ? 'Caméra ' + (i + 1) : raw && known ? (front ? 'Avant' : 'Arrière') + (n[k] > 1 ? ' ' + n[k] : '') : d.label.replace(/^caméra (?=.)/i, '').replace(/^./, c => c.toUpperCase());
+    return { id: d.deviceId, label };
+  });
+  if (!cams.some(c => c.id === open)) open = cams[0]?.id || open;
+  $('vue').srcObject = $('noir').hidden ? stream : null;
+}
+
+let applied = {}, busy = false, again = false;
+/* Se conforme à ce que demande le PC. Une seule exécution à la fois. */
+async function apply() {
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    do {
+      again = false;
+      if (!started) break;
+      const mode = [want.cam, want.w, want.h, want.fps].join();
+      if (!want.live) { if (track) { await sender?.replaceTrack(null); close(); applied = {}; } }
+      else if (!document.hidden && (!track || applied.mode !== mode)) {
+        await camera();
+        applied = { mode };
+        await sender?.replaceTrack(track);
+        await rate();
+      }
+      if (track) {
+        const c = track.getCapabilities?.() || {}, a = {};
+        if (c.zoom && want.zoom != null && applied.zoom !== want.zoom) a.zoom = applied.zoom = Math.min(c.zoom.max, Math.max(c.zoom.min, want.zoom));
+        if (c.exposureCompensation && applied.ev !== want.ev && (want.ev || applied.ev)) { a.exposureCompensation = applied.ev = want.ev; a.exposureMode = 'continuous'; }
+        if (c.torch && !!applied.torch !== want.torch) a.torch = applied.torch = want.torch;
+        for (const [k, v] of Object.entries(a)) if (k !== 'exposureMode') await track.applyConstraints({ advanced: [{ [k]: v }] }).catch(() => {});
+        $('lampe').hidden = !c.torch;
+        $('lampe').setAttribute('aria-pressed', !!want.torch);
+      }
+      lastErr = '';
+    } while (again);
+  } catch (e) {
+    lastErr = e.name === 'NotAllowedError' ? "L'accès à la caméra est refusé sur le téléphone." : e.name === 'NotReadableError' ? 'La caméra est déjà prise par une autre application.' : 'Caméra : ' + e.message;
+    if (e.name === 'NotAllowedError') { started = false; pc?.close(); screen('La caméra est bloquée', "Autorise la caméra pour cette page dans les réglages du navigateur, puis réessaie.", 'Réessayer'); }
+    else setTimeout(apply, 2000);
+  } finally { busy = false; }
+  show(); say();
+}
+
+async function rate() {
+  if (!sender?.getParameters) return;
+  const p = sender.getParameters();
+  if (!p.encodings?.length) return;
+  p.encodings[0].maxBitrate = Math.round(want.w * want.h * want.fps * 0.13);
+  p.encodings[0].maxFramerate = want.fps;
+  p.encodings[0].networkPriority = p.encodings[0].priority = 'high';
+  p.degradationPreference = 'balanced';
+  await sender.setParameters(p).catch(() => {});
+}
+
+function show() {
+  if (!started) return;
+  const up = chan?.readyState === 'open';
+  if (up) { $('accueil').hidden = true; $('vue').hidden = $('haut').hidden = $('bas').hidden = $('sens').hidden = false; }
+  if (!up) state('Connexion…'); else if (lastErr) state(lastErr); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
+}
+
+/* Liaison --------------------------------------------------------------- */
+async function connect() {
+  clearTimeout(timer);
+  pc?.close(); chan = null;
+  const me = pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+  const lost = () => { if (pc === me && started) { pc = null; me.close(); show(); timer = setTimeout(connect, Math.min(5000, 400 * 2 ** retry++)); } };
+  try {
+    chan = me.createDataChannel('mirette');
+    chan.onopen = () => { retry = 0; show(); say(); };
+    chan.onclose = lost;
+    chan.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'set') { want = m; apply(); } else if (m.t === 'bye') lost(); };
+    me.onconnectionstatechange = () => { if (/failed|closed/.test(me.connectionState)) lost(); };
+    const tr = me.addTransceiver(track || 'video', { direction: 'sendonly', sendEncodings: [{ maxBitrate: 8e6 }] });
+    sender = tr.sender;
+    // H.264 d'abord : c'est ce que la puce du téléphone encode sans chauffer.
+    const all = RTCRtpSender.getCapabilities?.('video')?.codecs;
+    if (all && tr.setCodecPreferences) {
+      const rank = c => /h264/i.test(c.mimeType) ? 0 : /vp8/i.test(c.mimeType) ? 1 : 2;
+      try { tr.setCodecPreferences([...all].sort((a, b) => rank(a) - rank(b))); } catch {}
+    }
+    await me.setLocalDescription(await me.createOffer());
+    const r = await fetch('/offer', { method: 'POST', body: JSON.stringify({ key, name: name(), sdp: me.localDescription.sdp }) });
+    if (pc !== me) return;
+    if (r.status === 403) { started = false; close(); screen('Scanne le code du PC', await r.text()); return; }
+    if (!r.ok) throw Error(await r.text());
+    // Chrome démarre à 300 kbit/s : sur un réseau local, autant partir net.
+    const sdp = (await r.text()).replace(/^(a=fmtp:\d+ .*)$/gm, l => /apt=/.test(l) ? l : l + ';x-google-start-bitrate=6000');
+    await me.setRemoteDescription({ type: 'answer', sdp });
+    await rate();
+    setTimeout(() => { if (pc === me && me.connectionState !== 'connected') lost(); }, 9000);
+  } catch (e) { console.warn(e); lost(); }
+}
+
+setInterval(async () => {
+  if (chan?.readyState !== 'open' || !sender) return;
+  try { (await sender.getStats()).forEach(s => { if (s.type === 'outbound-rtp' && s.framesEncoded) { const t = s.totalEncodeTime, n = s.framesEncoded, p = connect.p || { t: 0, n: 0 }; if (n > p.n) encodeMs = (t - p.t) / (n - p.n) * 1000; connect.p = { t, n }; } }); } catch {}
+  say();
+}, 3000);
+
+/* Écran ----------------------------------------------------------------- */
+async function awake() { try { if (!lock || lock.released) lock = await navigator.wakeLock?.request('screen'); } catch {} }
+let night, idle;
+function dark() { if ($('haut').hidden) return; $('noir').hidden = false; $('noir').className = ''; $('vue').srcObject = null; clearTimeout(night); night = setTimeout(() => $('noir').className = 'nuit', 3500); }
+function bright() { $('noir').hidden = true; if (stream) $('vue').srcObject = stream; clearTimeout(idle); idle = setTimeout(dark, 45000); }
+$('eteindre').onclick = e => { e.stopPropagation(); clearTimeout(idle); dark(); };
+$('noir').onclick = e => { e.stopPropagation(); bright(); };
+document.addEventListener('pointerdown', () => { if ($('noir').hidden) bright(); });
+$('lampe').onclick = () => ask({ torch: !want.torch });
+$('tourner').onclick = () => {
+  if (cams.length < 2) return;
+  const cur = cams.find(c => c.id === open), front = c => /avant|front/i.test(c?.label || '');
+  ask({ cam: (cams.find(c => front(c) !== front(cur)) || cams[(cams.indexOf(cur) + 1) % cams.length]).id });
+};
+/* Le PC garde le dernier mot : on lui demande, il renvoie l'état complet. */
+const ask = o => { if (chan?.readyState === 'open') chan.send(JSON.stringify({ ask: o })); };
+
+document.addEventListener('visibilitychange', () => { if (!started) return; if (document.hidden) say(); else { awake(); if (track?.readyState === 'ended') close(); if (!pc) connect(); apply(); } });
+
+$('ouvrir').onclick = async () => {
+  if (!navigator.mediaDevices?.getUserMedia) return screen('Ce navigateur bloque la caméra', "Ouvre ce lien dans Safari sur iPhone, ou dans Chrome sur Android.");
+  if (!key) return screen('Scanne le code du PC', "Ouvre Mirette sur le PC et scanne le code qui s'affiche.");
+  $('ouvrir').hidden = true; $('texte').textContent = 'Autorise la caméra si le téléphone le demande.';
+  started = true;
+  awake();
+  navigator.getBattery?.().then(b => { battery = b; b.onlevelchange = b.onchargingchange = say; });
+  await apply();
+  if (started) { $('texte').textContent = 'Connexion au PC…'; bright(); connect(); }
+};
+// Permission déjà donnée : on démarre sans rien demander.
+if (key) navigator.permissions?.query({ name: 'camera' }).then(p => { if (p.state === 'granted') $('ouvrir').click(); }).catch(() => {});
+</script>
+</body>
+</html>

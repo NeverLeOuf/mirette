@@ -1,0 +1,212 @@
+//! Décodage : la carte graphique si possible, le processeur sinon. Rien n'est mis en attente.
+use crate::{hub::{Frame, Framing, Hub}, yuy2::{self, Crop}};
+use gstreamer::{self as gst, prelude::*};
+use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
+use gstreamer_video::{VideoCropMeta, prelude::*};
+use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Instant};
+
+pub struct Decoder {
+    pipe: gst::Pipeline,
+    src: AppSrc,
+    post: Option<(gst::Element, gst::Element)>, // vapostproc, capsfilter
+    shape: ((u32, u32), Framing, bool),
+    pending: Arc<Mutex<VecDeque<(u64, Instant)>>>,
+    start: Instant,
+    pub hw: bool,
+}
+
+/// Taille de sortie : celle demandée par l'application, sinon le réglage.
+fn target(hub: &Hub) -> ((u32, u32), Framing, bool) {
+    let s = hub.get();
+    (s.pw_size.filter(|_| s.pw_live).unwrap_or(s.cfg.size()), s.cfg.framing, s.cfg.mirror)
+}
+
+impl Decoder {
+    pub fn new(hub: &Arc<Hub>, codec: &str, force_sw: bool) -> Result<Decoder, String> {
+        let has = |n: &str| gst::ElementFactory::find(n).is_some();
+        let (caps, parse, va, sw) = match codec {
+            "H264" => ("video/x-h264,stream-format=byte-stream,alignment=au", "h264parse", "vah264dec", if has("avdec_h264") { "avdec_h264 max-threads=1 output-corrupt=false" } else { "openh264dec" }),
+            "VP9" => ("video/x-vp9", "vp9parse", "vavp9dec", if has("avdec_vp9") { "avdec_vp9" } else { "vp9dec" }),
+            "VP8" => ("video/x-vp8", "identity", "vavp8dec", if has("avdec_vp8") { "avdec_vp8" } else { "vp8dec" }),
+            c => return Err(format!("format vidéo inconnu : {c}")),
+        };
+        let hw = !force_sw && has(va) && has("vapostproc");
+        let tail = "appsink name=out sync=false max-buffers=1 drop=true";
+        let head = format!("appsrc name=in is-live=true format=time caps={caps} ! {parse}");
+        let desc = if hw {
+            format!("{head} ! {va} name=dec ! vapostproc name=post ! capsfilter name=size ! {tail}")
+        } else {
+            format!("{head} ! {sw} ! videoconvertscale ! video/x-raw,format=YUY2 ! {tail}")
+        };
+        let pipe = gst::parse::launch(&desc).map_err(|e| e.to_string())?.downcast::<gst::Pipeline>().unwrap();
+        let src = pipe.by_name("in").unwrap().downcast::<AppSrc>().unwrap();
+        let sink = pipe.by_name("out").unwrap().downcast::<AppSink>().unwrap();
+        let pending: Arc<Mutex<VecDeque<(u64, Instant)>>> = Default::default();
+
+        if let Some(dec) = pipe.by_name("dec") {
+            let h = hub.clone();
+            dec.static_pad("src").unwrap().add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+                let dims = pad.current_caps().and_then(|c| { let s = c.structure(0)?; Some((s.get::<i32>("width").ok()? as u32, s.get::<i32>("height").ok()? as u32)) });
+                if let (Some((w, hh)), Some(gst::PadProbeData::Buffer(b))) = (dims, &mut info.data) {
+                    let c = crop(&h, w, hh);
+                    h.get().stats.size = (w, hh);
+                    let b = b.make_mut();
+                    // Le décodeur pose parfois son propre recadrage : on le remplace.
+                    if let Some(mut m) = b.meta_mut::<VideoCropMeta>() { m.set_rect((c.x, c.y, c.w, c.h)) } else { VideoCropMeta::add(b, (c.x, c.y, c.w, c.h)); }
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
+        let (h, p) = (hub.clone(), pending.clone());
+        sink.set_callbacks(AppSinkCallbacks::builder().new_sample(move |s| {
+            let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+            deliver(&h, &p, &sample, hw).ok_or(gst::FlowError::Error)?;
+            Ok(gst::FlowSuccess::Ok)
+        }).build());
+
+        let post = hw.then(|| (pipe.by_name("post").unwrap(), pipe.by_name("size").unwrap()));
+        let d = Decoder { pipe, src, post, shape: target(hub), pending, start: Instant::now(), hw };
+        d.apply();
+        d.pipe.set_state(gst::State::Playing).map_err(|_| "le décodeur refuse de démarrer".to_string())?;
+        Ok(d)
+    }
+
+    fn apply(&self) {
+        let Some((post, size)) = &self.post else { return };
+        let ((w, h), framing, mirror) = self.shape;
+        post.set_property("add-borders", framing == Framing::Fit);
+        post.set_property_from_str("video-direction", if mirror { "horiz" } else { "identity" });
+        size.set_property("caps", gst::Caps::builder("video/x-raw").field("format", "NV12").field("width", w as i32).field("height", h as i32).field("pixel-aspect-ratio", gst::Fraction::new(1, 1)).build());
+    }
+
+    pub fn push(&mut self, hub: &Hub, data: Vec<u8>, at: Instant) {
+        let t = target(hub);
+        if t != self.shape {
+            self.shape = t;
+            self.apply();
+        }
+        let pts = self.start.elapsed().as_nanos() as u64;
+        {
+            let mut p = self.pending.lock().unwrap();
+            p.push_back((pts, at));
+            if p.len() > 120 { p.pop_front(); }
+        }
+        let mut b = gst::Buffer::from_mut_slice(data);
+        b.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(pts));
+        let _ = self.src.push_buffer(b);
+    }
+
+    pub fn error(&self) -> Option<String> {
+        let m = self.pipe.bus()?.pop_filtered(&[gst::MessageType::Error])?;
+        match m.view() {
+            gst::MessageView::Error(e) => Some(e.error().to_string()),
+            _ => None,
+        }
+    }
+}
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let _ = self.pipe.set_state(gst::State::Null);
+    }
+}
+
+fn crop(hub: &Hub, w: u32, h: u32) -> Crop {
+    let (out, framing, _) = target(hub);
+    let s = hub.get();
+    Crop::new(w, h, out, framing == Framing::Fill, s.cfg.zoom, s.cfg.pan)
+}
+
+fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant)>>, sample: &gst::Sample, hw: bool) -> Option<()> {
+    let buf = sample.buffer()?;
+    let info = gstreamer_video::VideoInfo::from_caps(sample.caps()?).ok()?;
+    let frame = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buf, &info).ok()?;
+    let (w, h) = (info.width(), info.height());
+    let line = w as usize * 2;
+    let stride = |p: usize| frame.plane_stride()[p] as usize;
+    let mut data = Vec::with_capacity(line * h as usize);
+    if info.format() == gstreamer_video::VideoFormat::Nv12 {
+        yuy2::from_nv12(frame.plane_data(0).ok()?, stride(0), frame.plane_data(1).ok()?, stride(1), w as usize, h as usize, &mut data);
+    } else {
+        for r in frame.plane_data(0).ok()?.chunks(stride(0)).take(h as usize) { data.extend_from_slice(r.get(..line)?) }
+    }
+    if data.len() != line * h as usize { return None }
+    let (mut w, mut h) = (w, h);
+    if !hw {
+        hub.get().stats.size = (w, h);
+        let ((ow, oh), _, mirror) = target(hub);
+        let mut out = vec![0; (ow * oh * 2) as usize];
+        yuy2::scale(&data, w, h, crop(hub, w, h), mirror, &mut out, ow, oh);
+        (data, w, h) = (out, ow, oh);
+    }
+    let pts = buf.pts().map(|p| p.nseconds());
+    let mut p = pending.lock().unwrap();
+    while let Some((t, at)) = p.pop_front() {
+        if Some(t) >= pts {
+            let ms = at.elapsed().as_secs_f32() * 1000.0;
+            let mut s = hub.get();
+            s.stats.pc_ms = if s.stats.pc_ms == 0.0 { ms } else { s.stats.pc_ms * 0.9 + ms * 0.1 };
+            break;
+        }
+    }
+    drop(p);
+    hub.publish(Frame { w, h, data, at: Instant::now() });
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    /// Encode une vraie vidéo, moitié gauche noire et moitié droite blanche, et la fait passer par le décodeur.
+    fn passe(w: i32, h: i32, sw: bool, set: impl FnOnce(&mut crate::hub::State)) -> Vec<Arc<Frame>> {
+        gst::init().unwrap();
+        let hub = Hub::for_test();
+        set(&mut hub.get());
+        let enc = gst::parse::launch(&format!("appsrc name=i format=time caps=video/x-raw,format=I420,width={w},height={h},framerate=30/1 ! openh264enc ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=o sync=false")).unwrap().downcast::<gst::Pipeline>().unwrap();
+        let (i, o) = (enc.by_name("i").unwrap().downcast::<AppSrc>().unwrap(), enc.by_name("o").unwrap().downcast::<AppSink>().unwrap());
+        enc.set_state(gst::State::Playing).unwrap();
+        for n in 0..12u64 {
+            let mut d = vec![128u8; (w * h * 3 / 2) as usize];
+            for (k, p) in d[..(w * h) as usize].iter_mut().enumerate() { *p = if (k as i32 % w) < w / 2 { 16 } else { 235 } }
+            let mut b = gst::Buffer::from_mut_slice(d);
+            b.get_mut().unwrap().set_pts(gst::ClockTime::from_mseconds(n * 33));
+            i.push_buffer(b).unwrap();
+        }
+        i.end_of_stream().unwrap();
+        let mut dec = Decoder::new(&hub, "H264", sw).unwrap();
+        let mut out = vec![];
+        while let Ok(s) = o.pull_sample() {
+            dec.push(&hub, s.buffer().unwrap().map_readable().unwrap().to_vec(), Instant::now());
+            hub.wait(Duration::from_millis(300));
+            if let Some(e) = dec.error() { panic!("{e}") }
+            out.extend(hub.latest());
+        }
+        enc.set_state(gst::State::Null).unwrap();
+        out
+    }
+    fn luma(f: &Frame, x: f32, y: f32) -> u8 {
+        f.data[((y * f.h as f32) as usize * f.w as usize + (x * f.w as f32) as usize) * 2]
+    }
+    fn verifie(sw: bool) {
+        for (w, h) in [(1920, 1080), (1280, 720), (1080, 1920)] {
+            let f = passe(w, h, sw, |_| ());
+            let f = f.last().unwrap_or_else(|| panic!("aucune image en {w}x{h}"));
+            assert_eq!((f.w, f.h), (1920, 1080));
+            assert!(luma(f, 0.2, 0.5) < 40 && luma(f, 0.8, 0.5) > 200, "{w}x{h}");
+        }
+        let f = passe(1920, 1080, sw, |s| s.cfg.mirror = true);
+        assert!(luma(f.last().unwrap(), 0.2, 0.5) > 200, "miroir");
+        let f = passe(1920, 1080, sw, |s| (s.cfg.zoom, s.cfg.pan) = (2.0, [1.0, 0.0]));
+        assert!(luma(f.last().unwrap(), 0.1, 0.5) > 200, "zoom à droite");
+        let f = passe(1080, 1920, sw, |s| s.cfg.framing = Framing::Fit);
+        assert!(luma(f.last().unwrap(), 0.95, 0.5) < 40 && luma(f.last().unwrap(), 0.6, 0.5) > 200, "bandes noires");
+    }
+    #[test]
+    fn processeur() { verifie(true) }
+    #[test]
+    fn carte_graphique() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("vah264dec").is_none() { return eprintln!("pas de décodeur matériel ici") }
+        verifie(false)
+    }
+}
