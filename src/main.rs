@@ -10,7 +10,7 @@ mod web;
 mod yuy2;
 
 use hub::Hub;
-use std::{io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::{Arc, mpsc::{Sender, channel}}, time::Duration};
+use std::{io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}, path::{Path, PathBuf}, sync::{Arc, mpsc::{Sender, channel}}, time::Duration};
 
 #[derive(PartialEq)]
 enum Order { Open, Quit }
@@ -18,14 +18,36 @@ enum Order { Open, Quit }
 fn socket() -> PathBuf {
     std::env::var_os("MIRETTE_SOCKET").map(PathBuf::from).unwrap_or_else(|| dirs::runtime_dir().unwrap_or_else(hub::dir).join("mirette.sock"))
 }
+/// Le fichier AppImage lui-même quand on en vient : le programme, lui, n'est que dans un dossier temporaire.
+fn appimage() -> Option<PathBuf> {
+    let dir = std::env::var_os("APPDIR")?;
+    std::env::current_exe().ok()?.starts_with(dir).then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))?
+}
+fn entry(more: &str, exe: &Path) -> String {
+    format!("[Desktop Entry]\nType=Application\nName=Mirette\nIcon=mirette\nTryExec={0}\nExec=\"{0}\"{more}\n", exe.display())
+}
+/// Une AppImage n'a pas d'installateur : elle se range elle-même dans le menu, et s'y corrige si on la déplace.
+/// Grâce à TryExec, l'entrée disparaît du menu quand le fichier est supprimé.
+fn install(exe: &Path) -> std::io::Result<()> {
+    let Some(data) = dirs::data_dir() else { return Ok(()) };
+    let put = |p: PathBuf, text: &str| {
+        if std::fs::read_to_string(&p).is_ok_and(|t| t == text) { return Ok(()) }
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        std::fs::write(p, text)
+    };
+    put(data.join("icons/hicolor/scalable/apps/mirette.svg"), include_str!("../assets/mirette.svg"))?;
+    put(data.join("applications/mirette.desktop"), &entry("\nComment=Le téléphone devient la caméra du PC\nCategories=AudioVideo;Video;\nStartupWMClass=mirette", exe))?;
+    if autostart().is_file() { set_autostart(true) }
+    Ok(())
+}
 pub fn autostart() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("autostart/mirette.desktop")
 }
 pub fn set_autostart(on: bool) {
     let p = autostart();
     let r = if on {
-        let exe = std::env::current_exe().unwrap_or_default();
-        std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, format!("[Desktop Entry]\nType=Application\nName=Mirette\nExec=\"{}\" --fond\nIcon=mirette\n", exe.display())))
+        let exe = appimage().or_else(|| std::env::current_exe().ok()).unwrap_or_default();
+        std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, entry(" --fond", &exe)))
     } else { std::fs::remove_file(&p) };
     if let Err(e) = r { eprintln!("{} : {e}", p.display()) }
 }
@@ -66,6 +88,8 @@ fn main() {
     if arg == "quit" { return }
     let _ = std::fs::remove_file(socket());
     let l = UnixListener::bind(socket()).unwrap_or_else(|e| fail(format!("{} : {e}", socket().display())));
+
+    if let Some(Err(e)) = appimage().map(|p| install(&p)) { eprintln!("entrée de menu : {e}") }
 
     gstreamer::init().unwrap_or_else(|e| fail(format!("GStreamer : {e}")));
     str0m::crypto::from_feature_flags().install_process_default();

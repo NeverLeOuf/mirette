@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mirette
+Comment=Le téléphone devient la caméra du PC
+Exec=mirette
+Icon=mirette
+Categories=AudioVideo;Video;
+StartupWMClass=mirette

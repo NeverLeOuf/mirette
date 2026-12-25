@@ -16,6 +16,13 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
+## Versions publiées
+- Tout changement de l'application sur `main` publie une version GitHub avec `Mirette-x86_64.AppImage` (`.github/workflows/version.yml`). Numéro : les deux premiers nombres de `Cargo.toml`, puis le numéro d'exécution.
+- `paquet/appimage.sh` fabrique, `paquet/essai.sh [image Docker]` lance le résultat dans un système vierge. Fabriquer sur Ubuntu 24.04 : sa glibc fixe les systèmes acceptés.
+- libva, libpipewire et les pilotes graphiques viennent toujours du PC : un libva embarqué refuserait les pilotes plus récents que lui. Un nouvel élément GStreamer doit être ajouté aux deux scripts.
+- L'AppImage se range elle-même dans le menu au lancement (`install` dans `src/main.rs`), ce qui remplace le `install.sh` prévu plus bas.
+- Pas de Windows : il faudrait remplacer PipeWire, le décodage VA-API, l'icône et les commandes système.
+
 ## Mesuré, téléphone simulé sur le même PC
 1080p : 17 ms en médiane, environ 5 % d'un cœur, 88 Mo. Ne compte ni le capteur du téléphone ni le Wi-Fi.
 
