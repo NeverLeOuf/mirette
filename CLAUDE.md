@@ -21,6 +21,8 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - `paquet/appimage.sh` fabrique, `paquet/essai.sh [image Docker]` lance le résultat dans un système vierge. Fabriquer sur Ubuntu 24.04 : sa glibc fixe les systèmes acceptés.
 - libva, libpipewire et les pilotes graphiques viennent toujours du PC : un libva embarqué refuserait les pilotes plus récents que lui. Un nouvel élément GStreamer doit être ajouté aux deux scripts.
 - L'AppImage se range elle-même dans le menu au lancement (`install` dans `src/main.rs`), ce qui remplace le `install.sh` prévu plus bas.
+- Charles met à jour avec Shelly (CachyOS), qui lit `releases/latest` sans compte : les versions doivent être publiques. Ne pas renommer `Mirette-x86_64.AppImage` ni son `.zsync`, dont l'adresse est inscrite dans chaque AppImage déjà installée.
+- Shelly renomme le fichier à chaque mise à jour. D'où `demarrage.sh`, qui retrouve le plus récent, et l'entrée de menu que Mirette n'écrit pas si un gestionnaire en a déjà une.
 - Pas de Windows : il faudrait remplacer PipeWire, le décodage VA-API, l'icône et les commandes système.
 
 ## Mesuré, téléphone simulé sur le même PC
