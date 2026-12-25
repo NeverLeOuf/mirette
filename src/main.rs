@@ -12,7 +12,7 @@ mod web;
 mod yuy2;
 
 use hub::Hub;
-use std::{io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::{Arc, mpsc::{Sender, channel}}, time::Duration};
+use std::{io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}, path::{Path, PathBuf}, sync::{Arc, mpsc::{Sender, channel}}, time::Duration};
 
 #[derive(PartialEq)]
 enum Order { Open, Quit }
@@ -20,14 +20,50 @@ enum Order { Open, Quit }
 fn socket() -> PathBuf {
     std::env::var_os("MIRETTE_SOCKET").map(PathBuf::from).unwrap_or_else(|| dirs::runtime_dir().unwrap_or_else(hub::dir).join("mirette.sock"))
 }
+/// Le fichier AppImage lui-même quand on en vient : le programme, lui, n'est que dans un dossier temporaire.
+fn appimage() -> Option<PathBuf> {
+    let dir = std::env::var_os("APPDIR")?;
+    std::env::current_exe().ok()?.starts_with(dir).then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))?
+}
+fn put(p: PathBuf, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(&p).is_ok_and(|t| t == text) { return Ok(()) }
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    std::fs::write(p, text)
+}
+/// Marque les entrées de menu que Mirette a écrites : celles d'un gestionnaire d'applications ne sont pas à elle.
+const OURS: &str = "X-Mirette-Auto=true";
+/// Une AppImage n'a pas d'installateur : elle se range elle-même dans le menu, et s'y corrige si on la déplace.
+/// Si un gestionnaire comme Shelly l'a déjà rangée, elle lui laisse la place.
+/// Grâce à TryExec, l'entrée disparaît du menu quand le fichier est supprimé.
+fn install(exe: &Path, data: &Path) -> std::io::Result<()> {
+    let menu = data.join("applications");
+    let own = menu.join("mirette.desktop");
+    let path = exe.display().to_string();
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    let managed = std::fs::read_dir(&menu).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "desktop"))
+        .any(|p| { let t = read(&p); !t.contains(OURS) && t.lines().any(|l| l.starts_with("Exec=") && l.contains(&path)) });
+    if managed {
+        if read(&own).contains(OURS) { std::fs::remove_file(&own)? }
+        return Ok(())
+    }
+    put(data.join("icons/hicolor/scalable/apps/mirette.svg"), include_str!("../assets/mirette.svg"))?;
+    put(own, &format!("[Desktop Entry]\nType=Application\nName=Mirette\nComment=Le téléphone devient la caméra du PC\nIcon=mirette\nTryExec={path}\nExec=\"{path}\"\nCategories=AudioVideo;Video;\nStartupWMClass=mirette\n{OURS}\n"))
+}
 pub fn autostart() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("autostart/mirette.desktop")
+}
+/// Le démarrage passe par un petit script : une mise à jour peut changer le nom du fichier (Mirette-…-v0.1.5.AppImage).
+fn starter(exe: &Path) -> String {
+    let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
+    format!("#!/bin/sh\nf={}\n[ -x \"$f\" ] || f=$(ls -t {}/[Mm]irette*.AppImage 2>/dev/null | head -n 1)\n[ -x \"$f\" ] && exec \"$f\" --fond\n", q(exe), q(exe.parent().unwrap_or(Path::new("/"))))
 }
 pub fn set_autostart(on: bool) {
     let p = autostart();
     let r = if on {
-        let exe = std::env::current_exe().unwrap_or_default();
-        std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, format!("[Desktop Entry]\nType=Application\nName=Mirette\nExec=\"{}\" --fond\nIcon=mirette\n", exe.display())))
+        let exe = appimage().or_else(|| std::env::current_exe().ok()).unwrap_or_default();
+        let script = hub::dir().join("demarrage.sh");
+        put(script.clone(), &starter(&exe)).and_then(|_| put(p.clone(), &format!("[Desktop Entry]\nType=Application\nName=Mirette\nIcon=mirette\nExec=sh \"{}\"\n", script.display())))
     } else { std::fs::remove_file(&p) };
     if let Err(e) = r { eprintln!("{} : {e}", p.display()) }
 }
@@ -68,6 +104,11 @@ fn main() {
     if arg == "quit" { return }
     let _ = std::fs::remove_file(socket());
     let l = UnixListener::bind(socket()).unwrap_or_else(|e| fail(format!("{} : {e}", socket().display())));
+
+    if let (Some(exe), Some(data)) = (appimage(), dirs::data_dir()) {
+        if let Err(e) = install(&exe, &data) { eprintln!("entrée de menu : {e}") }
+        if autostart().is_file() { set_autostart(true) }
+    }
 
     gstreamer::init().unwrap_or_else(|e| fail(format!("GStreamer : {e}")));
     str0m::crypto::from_feature_flags().install_process_default();
@@ -114,5 +155,37 @@ fn main() {
         if let Err(e) = ui::run(hub.clone()) { eprintln!("fenêtre : {e}") }
         // Sans icône pour la rouvrir, fermer la fenêtre quitte.
         if tray.is_none() { let _ = otx.send(Order::Quit); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn menu_et_demarrage() {
+        let d = std::env::temp_dir().join(format!("mirette essai's {}", std::process::id()));
+        let menu = d.join("applications");
+        let own = menu.join("mirette.desktop");
+        let exe = d.join("Mirette-x86_64.AppImage");
+        install(&exe, &d).unwrap();
+        assert!(std::fs::read_to_string(&own).unwrap().contains(OURS));
+        // Un gestionnaire range la même AppImage sous un autre nom : une seule entrée doit rester.
+        put(menu.join("autre.desktop"), &format!("[Desktop Entry]\nExec=\"{}\"\n", exe.display())).unwrap();
+        install(&exe, &d).unwrap();
+        assert!(!own.exists());
+        // Il la range sous notre nom : on n'y touche pas.
+        let his = format!("[Desktop Entry]\nExec={} %U\n", exe.display());
+        std::fs::remove_file(menu.join("autre.desktop")).unwrap();
+        put(own.clone(), &his).unwrap();
+        install(&exe, &d).unwrap();
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), his);
+        // La mise à jour a renommé le fichier : le démarrage trouve le nouveau.
+        use std::os::unix::fs::PermissionsExt;
+        let new = d.join("Mirette-x86_64-v0.1.9.AppImage");
+        put(new.clone(), "#!/bin/sh\necho \"$1\"\n").unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let o = std::process::Command::new("sh").args(["-c", &starter(&exe)]).output().unwrap();
+        assert_eq!(o.stdout, b"--fond\n");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

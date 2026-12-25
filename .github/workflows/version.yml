@@ -1,0 +1,75 @@
+# À chaque changement de l'application sur main : essais, AppImage, puis publication de la version.
+# Sur une pull request : la même chose sans publier, l'AppImage reste téléchargeable dans le résultat.
+name: Version
+on:
+  push:
+    branches: [main]
+    paths: &app [src/**, web/**, assets/**, paquet/**, Cargo.toml, Cargo.lock, .github/workflows/version.yml]
+  pull_request:
+    paths: *app
+  workflow_dispatch:
+
+concurrency:
+  group: version-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Outils et bibliothèques
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang patchelf squashfs-tools zsync libpipewire-0.3-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Numéro de version
+        id: version
+        # Les deux premiers nombres viennent de Cargo.toml, le dernier augmente tout seul.
+        run: echo "version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml | head -1).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: paquet/appimage.sh "${{ steps.version.outputs.version }}"
+      - name: Essai du paquet
+        run: paquet/essai.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Mirette-${{ steps.version.outputs.version }}
+          path: dist/
+          compression-level: 0
+          retention-days: 7
+
+  publier:
+    needs: appimage
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Mirette-*
+          merge-multiple: true
+      - name: Publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.appimage.outputs.version }}
+        run: |
+          printf '%s\n' \
+            '**Installer** : télécharge `Mirette-x86_64.AppImage`, range-la où tu veux (par exemple dans `Applications`), autorise son exécution (clic droit, Propriétés, Permissions), puis double-clique. Mirette se range alors dans le menu.' \
+            '' \
+            '**Mettre à jour** : un gestionnaire comme Shelly (CachyOS) ou Gear Lever le fait depuis cette page. Sinon, remplace le fichier par le nouveau. Relance ensuite Mirette.' \
+            '' \
+            'Linux 64 bits avec PipeWire, système de 2024 ou plus récent (Ubuntu 24.04, Fedora 40, Debian 13, Arch).' > notes.md
+          gh release create "v$VERSION" Mirette-x86_64.AppImage Mirette-x86_64.AppImage.zsync --target "$GITHUB_SHA" --title "Mirette $VERSION" --notes-file notes.md --generate-notes

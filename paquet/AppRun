@@ -1,0 +1,11 @@
+#!/bin/sh
+# Mirette n'utilise que les greffons GStreamer livrés avec elle.
+ici=$(dirname "$(readlink -f "$0")")
+export GST_PLUGIN_SYSTEM_PATH_1_0="$ici/usr/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0="" GST_PLUGIN_PATH=""
+export GST_PLUGIN_SCANNER_1_0="$ici/usr/lib/gst-plugin-scanner"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/mirette"
+mkdir -p "$cache"
+export GST_REGISTRY_1_0="$cache/greffons.bin"
+# libva vient du PC : on lui indique où chaque distribution range ses pilotes.
+export LIBVA_DRIVERS_PATH="${LIBVA_DRIVERS_PATH:-/usr/lib/dri:/usr/lib64/dri:/usr/lib64/dri-nonfree:/usr/lib64/dri-freeworld:/usr/lib/x86_64-linux-gnu/dri}"
+exec "$ici/usr/bin/mirette" "$@"
