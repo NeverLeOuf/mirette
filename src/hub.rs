@@ -1,7 +1,7 @@
 //! État partagé entre le téléphone, les sorties caméra et la fenêtre.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc::Sender},
     time::{Duration, Instant},
@@ -66,8 +66,20 @@ impl Config {
     pub fn scene(&self) -> Scene {
         Scene { cam: self.cam.clone(), framing: self.framing, zoom: self.zoom, pan: self.pan, mirror: self.mirror, auto: self.auto, look: self.look }
     }
+    /// Taille envoyée aux applications. Filmer en 4K sert au recadrage : aucune application d'appel n'en veut.
     pub fn size(&self) -> (u32, u32) {
-        (self.height * 16 / 9, self.height)
+        let h = self.height.min(1080);
+        (h * 16 / 9, h)
+    }
+    /// Taille et cadence demandées au téléphone. Aucun ne tient la 4K à 60 images par seconde à travers le réseau.
+    pub fn film(&self) -> (u32, u32, u32) {
+        (self.height * 16 / 9, self.height, if self.height > 1080 { 30 } else { self.fps })
+    }
+    /// Débit visé. Large, car tout reste sur le réseau local ; le téléphone descend de lui-même si le Wi-Fi ne suit pas.
+    /// Pas plus de 11 Mbit/s en 1080p30 : à 14, chaque image met 7 ms de plus à arriver et la cadence se dérègle.
+    pub fn kbps(&self) -> u32 {
+        let (w, h, fps) = self.film();
+        (11000.0 * (w as f32 * h as f32 / 2_073_600.0).powf(0.75) * (fps as f32 / 30.0).powf(0.6)).min(35000.0) as u32
     }
 }
 
@@ -97,6 +109,10 @@ pub struct Info {
     pub charging: bool,
     pub encode_ms: f32,
     pub hidden: bool,
+    /// Rien n'empêche l'écran du téléphone de s'éteindre.
+    pub doze: bool,
+    /// Ce qui bride l'image selon le téléphone : « bandwidth », « cpu » ou rien.
+    pub limit: String,
     pub error: String,
 }
 
@@ -151,6 +167,8 @@ pub struct State {
     pub view: (f32, [f32; 2]),
     /// Dernier recadrage et taille de l'image du téléphone.
     pub cropped: Option<(crate::yuy2::Crop, (u32, u32))>,
+    /// Images par seconde et retard des soixante dernières secondes.
+    pub pulse: VecDeque<(f32, f32)>,
     pub error: String,
 }
 
@@ -201,7 +219,7 @@ impl Hub {
         if cfg.token.len() < 32 {
             cfg.token = random_token();
         }
-        if ![720, 1080].contains(&cfg.height) { cfg.height = 1080 }
+        if ![720, 1080, 2160].contains(&cfg.height) { cfg.height = 1080 }
         if ![30, 60].contains(&cfg.fps) { cfg.fps = 30 }
         cfg.zoom = if cfg.zoom.is_finite() { cfg.zoom.clamp(1.0, 5.0) } else { 1.0 };
         let hub = Self::with(cfg);
@@ -214,7 +232,7 @@ impl Hub {
     }
     fn with(cfg: Config) -> Arc<Hub> {
         Arc::new(Hub {
-            st: Mutex::new(State { cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, error: String::new() }),
+            st: Mutex::new(State { cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
             latest: Mutex::new(None),
             fresh: Condvar::new(),
             phone_tx: Mutex::new(None),
@@ -267,9 +285,9 @@ impl Hub {
     pub fn sync(&self, force: bool) {
         let msg = {
             let s = self.get();
-            let (w, h) = s.cfg.size();
+            let (w, h, fps) = s.cfg.film();
             let live = s.live_wanted();
-            serde_json::json!({"t": "set", "live": live, "used": s.in_use(), "cam": s.cfg.cam, "w": w, "h": h, "fps": s.cfg.fps,
+            serde_json::json!({"t": "set", "live": live, "used": s.in_use(), "cam": s.cfg.cam, "w": w, "h": h, "fps": fps, "kbps": s.cfg.kbps(), "paused": s.paused, "auto": s.cfg.auto,
                 "zoom": s.lens.zoom, "ev": s.lens.ev, "torch": s.lens.torch, "lock": s.lens.lock,
                 "mic": s.cfg.mic, "listen": s.mic_wanted()})
             .to_string()
@@ -321,6 +339,26 @@ impl Hub {
 }
 
 impl State {
+    /// Retard total estimé, du capteur à l'application, hors capteur lui-même.
+    pub fn delay(&self) -> f32 {
+        self.stats.pc_ms + self.stats.rtt_ms / 2.0 + self.phone.as_ref().map_or(0.0, |p| p.encode_ms)
+    }
+    pub fn beat(&mut self) {
+        let v = (self.stats.fps, self.delay());
+        self.pulse.push_back(v);
+        if self.pulse.len() > 60 { self.pulse.pop_front(); }
+    }
+    /// Le conseil le plus utile du moment, s'il y en a un.
+    pub fn advice(&self) -> Option<&'static str> {
+        let p = self.phone.as_ref()?;
+        let (w, h) = self.stats.size;
+        if !self.live_wanted() { None }
+        else if p.doze { Some("L'écran du téléphone risque de s'éteindre : touche-le une fois.") }
+        else if h > w { Some("Le téléphone est debout : couche-le pour une image bien plus nette.") }
+        else if p.limit == "bandwidth" { Some("Le Wi-Fi limite la qualité : rapproche le téléphone de la box, ou passe en 5 GHz.") }
+        else if p.limit == "cpu" { Some("Le téléphone peine à suivre : baisse la définition ou reste à 30 images par seconde.") }
+        else { None }
+    }
     /// Quelqu'un regarde-t-il ? Sinon la caméra du téléphone s'éteint.
     pub fn live_wanted(&self) -> bool {
         !self.paused && (self.seen.is_some_and(|t| t.elapsed() < Duration::from_millis(2500)) || self.linked.is_some_and(|t| t.elapsed() < Duration::from_secs(6)) || self.in_use())

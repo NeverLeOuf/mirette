@@ -8,6 +8,12 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Décodage GStreamer sur la carte graphique (`vah264dec` → `vapostproc` → NV12), repli processeur. NV12 → YUY2 dans `src/yuy2.rs` : le pilote AMD refuse YUY2 en sortie de `vapostproc`.
 - Caméra virtuelle PipeWire (`src/cam_pw.rs`). Sortie v4l2loopback facultative (`src/cam_v4l.rs`) pour les apps Chromium, où la caméra PipeWire est coupée par défaut.
 - La caméra du téléphone se ferme quand personne ne regarde. `Hub::live_wanted()` décide ; elle reste ouverte 6 s après la connexion pour que le débit se stabilise.
+- Réponse WebRTC (`tune` dans `src/rtc.rs`) : H.264 annoncé au niveau 5.2 et profil High en tête. Les réglages par défaut de str0m (niveau 3.1, pas de profil 640c) brident l'iPhone. Sans décodeur capable (`video::high_ready`), le profil simple passe devant : OpenH264 garde une image en réserve en High.
+- Débit visé : `Config::kbps`, 11 Mbit/s en 1080p30. Mesuré à 14 : 7 ms de retard en plus et une cadence irrégulière. La 4K ne sert qu'à filmer ; la sortie reste en 1080p.
+- Cadence (`src/pace.rs`) : chaque image est retenue quelques millisecondes (8 en moyenne au plus), selon l'irrégularité mesurée du réseau.
+- Écran du téléphone : Safari n'accorde `wakeLock` que juste après un toucher. La page le redemande à chaque geste et affiche un bouton jaune tant qu'elle ne l'a pas ; le PC l'affiche aussi (`Info::doze`). La vidéo cachée à la NoSleep.js ne marche pas avec WebRTC.
+- Le téléphone envoie un « ping » toutes les 3 s et au retour de veille ; sans réponse en 1,5 s, il se reconnecte.
+- Aperçu (`src/screen.rs`) : l'image YUY2 est convertie par un shader, en pleine définition.
 - « Suivre » (`src/follow.rs`) : visages cherchés 4 fois par seconde par rustface (modèle `assets/visages.bin`), sur l'image déjà recadrée puis ramenée aux coordonnées du téléphone. Tout geste sur le cadre reprend la main (`State::by_hand`).
 - Rendu (`yuy2::adjust`) : une table par composante, sur l'image finale, donc identique avec ou sans carte graphique.
 - Micro (`src/mic_pw.rs`) : coupé par défaut. Le téléphone ne l'ouvre que si une application écoute, et jamais en pause.
@@ -17,7 +23,7 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 11 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo test --release` : 17 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
@@ -32,12 +38,13 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 
 ## Mesuré, téléphone simulé sur le même PC
 1080p : 17 ms en médiane, environ 5 % d'un cœur, 88 Mo. Ne compte ni le capteur du téléphone ni le Wi-Fi.
+Dans le cloud, liaison coupée sans prévenir : image revenue en 2 s. Wi-Fi imité (0 à 20 ms d'à-coups) : 95 % des images à moins de 36 ms d'écart, contre 46 sans la cadence ; le PC ajoute environ 14 ms, contre 9.
 Dans le cloud, sans carte graphique : 2,1 ms par recherche de visages, 1,1 ms par image pour le rendu en 1080p.
 Essai de bout en bout dans le cloud : Chromium doit ouvrir `https://127.0.0.1:7443`, et WirePlumber 0.4 se lance en deux (`-c main.conf`, `-c policy.conf`).
 
 ## Reste à faire
 1. Mesurer si les 6 s d'ouverture suppriment le retard du premier démarrage (jusqu'à 860 ms avant). Code écrit, effet non mesuré.
-2. Mesurer la reconnexion après le message « bye ».
+2. Sur l'iPhone de Charles : niveau 5.2, verrou d'écran, 4K. Tout cela n'a été essayé qu'avec Chromium et un Safari imité.
 3. `install.sh` (entrée de menu, icône, `--remove`) et `README.md` avec les limites réelles.
 4. Sur le PC de l'utilisateur seulement : vrai iPhone et Android, Firefox, Discord, v4l2loopback, micro, « Figées » (netteté et lumière), alerte de batterie, suivi avec le recadrage de la carte graphique, bouton du pare-feu, icône de la barre système, 60 i/s, USB.
 

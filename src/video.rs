@@ -15,6 +15,13 @@ pub struct Decoder {
     pub hw: bool,
 }
 
+/// Décode-t-on le profil High sans retenir d'image ? Le décodeur OpenH264, seul présent dans l'AppImage pour les PC
+/// sans carte graphique compatible, en garde toujours une d'avance dans ce profil.
+pub fn high_ready() -> bool {
+    let has = |n: &str| gst::ElementFactory::find(n).is_some();
+    has("avdec_h264") || has("vah264dec") && has("vapostproc")
+}
+
 /// Taille de sortie : celle demandée par l'application, sinon le réglage.
 fn target(hub: &Hub) -> ((u32, u32), Framing, bool) {
     let s = hub.get();
@@ -36,7 +43,7 @@ impl Decoder {
         let desc = if hw {
             format!("{head} ! {va} name=dec ! vapostproc name=post ! capsfilter name=size ! {tail}")
         } else {
-            format!("{head} ! {sw} ! videoconvertscale ! video/x-raw,format=YUY2 ! {tail}")
+            format!("{head} ! {sw} ! videoconvertscale n-threads=2 ! video/x-raw,format=YUY2 ! {tail}")
         };
         let pipe = gst::parse::launch(&desc).map_err(|e| e.to_string())?.downcast::<gst::Pipeline>().unwrap();
         let src = pipe.by_name("in").unwrap().downcast::<AppSrc>().unwrap();
@@ -44,6 +51,8 @@ impl Decoder {
         let pending: Arc<Mutex<VecDeque<(u64, Instant)>>> = Default::default();
 
         if let Some(dec) = pipe.by_name("dec") {
+            // WebRTC n'envoie jamais d'images dans le désordre : inutile d'en garder en réserve pour les trier.
+            if codec == "H264" && dec.find_property("compliance").is_some() { dec.set_property_from_str("compliance", "flexible") }
             let h = hub.clone();
             dec.static_pad("src").unwrap().add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
                 let dims = pad.current_caps().and_then(|c| { let s = c.structure(0)?; Some((s.get::<i32>("width").ok()? as u32, s.get::<i32>("height").ok()? as u32)) });
@@ -147,7 +156,9 @@ fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant)>>, sample: &gst::S
         yuy2::scale(&data, w, h, crop(hub, w, h), mirror, &mut out, ow, oh);
         (data, w, h) = (out, ow, oh);
     }
-    yuy2::adjust(&mut data, hub.get().cfg.look);
+    // Certains téléphones filment en « pleine échelle » ; les applications attendent l'échelle vidéo.
+    let full = info.colorimetry().range() == gstreamer_video::VideoColorRange::Range0_255;
+    yuy2::adjust(&mut data, hub.get().cfg.look, full);
     let pts = buf.pts().map(|p| p.nseconds());
     let mut p = pending.lock().unwrap();
     while let Some((t, at)) = p.pop_front() {
@@ -211,12 +222,37 @@ mod tests {
         let f = passe(1080, 1920, sw, |s| s.cfg.framing = Framing::Fit);
         assert!(luma(f.last().unwrap(), 0.95, 0.5) < 40 && luma(f.last().unwrap(), 0.6, 0.5) > 200, "bandes noires");
     }
+    /// Le profil High pourrait garder des images en réserve : chacune doit sortir sans attendre la suivante.
+    fn aussitot(sw: bool) {
+        gst::init().unwrap();
+        let hub = Hub::for_test();
+        let raw = include_bytes!("../essais/high.h264");
+        // Chaque image commence par un délimiteur (NAL de type 9).
+        let mut cuts: Vec<usize> = raw.windows(5).enumerate().filter(|(_, w)| w[..4] == [0, 0, 0, 1] && w[4] & 31 == 9).map(|(i, _)| i).collect();
+        cuts.push(raw.len());
+        assert_eq!(cuts.len(), 13);
+        let mut dec = Decoder::new(&hub, "H264", sw).unwrap();
+        for (n, c) in cuts.windows(2).enumerate() {
+            let before = hub.latest().map(|f| f.at);
+            dec.push(&hub, raw[c[0]..c[1]].to_vec(), Instant::now());
+            let end = Instant::now() + Duration::from_secs(2);
+            while hub.latest().map(|f| f.at) == before && Instant::now() < end { hub.wait(Duration::from_millis(20)) }
+            assert!(hub.latest().map(|f| f.at) != before, "l'image {n} est retenue par le décodeur");
+        }
+    }
+    #[test]
+    fn processeur_sans_retard() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("avdec_h264").is_none() { return eprintln!("OpenH264 seul : le téléphone n'enverra pas ce profil") }
+        aussitot(true)
+    }
     #[test]
     fn processeur() { verifie(true) }
     #[test]
     fn carte_graphique() {
         gst::init().unwrap();
         if gst::ElementFactory::find("vah264dec").is_none() { return eprintln!("pas de décodeur matériel ici") }
-        verifie(false)
+        verifie(false);
+        aussitot(false);
     }
 }

@@ -1,6 +1,6 @@
 //! La fenêtre : l'image d'abord, les commandes dessous.
-use crate::{cam_v4l, hub::{Framing, Hub, Look, Scene, State, V4l}, net};
-use egui::{Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, epaint::RectShape, pos2, vec2};
+use crate::{cam_v4l, hub::{Framing, Hub, Look, Scene, State, V4l}, net, screen::Screen};
+use egui::{Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 const FOND: Color32 = Color32::from_rgb(0x0e, 0x14, 0x16);
@@ -14,13 +14,18 @@ const ENCRE: Color32 = Color32::from_rgb(0x1b, 0x16, 0x00);
 const DIRECT: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
 
 mod ic {
+    pub const EYE: &str = "\u{e220}";
+    pub const PALETTE: &str = "\u{e6c8}";
+    pub const FRAME: &str = "\u{e626}";
+    pub const GAUGE: &str = "\u{e628}";
+    pub const GEAR: &str = "\u{e272}";
+    pub const INFO: &str = "\u{e2ce}";
     pub const FLASH: &str = "\u{e246}";
     pub const FOLLOW: &str = "\u{e6fc}";
     pub const FLIP: &str = "\u{ed6a}";
     pub const PAUSE: &str = "\u{e39e}";
     pub const PLAY: &str = "\u{e3d0}";
     pub const SLIDERS: &str = "\u{e434}";
-    pub const X: &str = "\u{e4f6}";
     pub const CHECK: &str = "\u{e182}";
     pub const COPY: &str = "\u{e1ca}";
     pub const BATTERY: &str = "\u{e0c0}";
@@ -48,16 +53,20 @@ fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(d);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab { Image, Cadre, Qualite, Reglages }
+const TABS: [(Tab, &str, &str); 4] = [(Tab::Image, ic::PALETTE, "Image"), (Tab::Cadre, ic::FRAME, "Cadre"), (Tab::Qualite, ic::GAUGE, "Qualité"), (Tab::Reglages, ic::GEAR, "Réglages")];
+
 struct App {
     hub: Arc<Hub>,
-    tex: Option<TextureHandle>,
-    shown: Option<Instant>,
+    screen: Screen,
     /// Matrice du code et adresse qu'elle représente.
     qr: Option<(String, usize, Vec<bool>)>,
     net: (Instant, Vec<(String, std::net::Ipv4Addr)>),
     ip: usize,
     fw: Option<(&'static str, Vec<String>)>,
     panel: bool,
+    tab: Tab,
     /// Un curseur a bougé : à enregistrer quand on le lâche.
     dirty: bool,
     /// Tâche avec mot de passe en cours, et son dernier message.
@@ -70,7 +79,7 @@ struct App {
 pub fn run(hub: Arc<Hub>) -> Result<(), String> {
     let icon = egui::IconData { width: 64, height: 64, rgba: include_bytes!("../assets/icone-64.rgba").to_vec() };
     let opt = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Mirette").with_app_id("mirette").with_icon(icon).with_inner_size([1080.0, 780.0]).with_min_inner_size([760.0, 600.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Mirette").with_app_id("mirette").with_icon(icon).with_inner_size([1240.0, 800.0]).with_min_inner_size([800.0, 600.0]),
         run_and_return: true,
         ..Default::default()
     };
@@ -85,7 +94,7 @@ pub fn run(hub: Arc<Hub>) -> Result<(), String> {
         *h.egui.lock().unwrap() = Some(cc.egui_ctx.clone());
         let fw = { let s = h.get(); (!s.cfg.paired && !s.cfg.firewall_done).then_some(s.cfg.port) }.and_then(net::firewall);
         Ok(Box::new(App {
-            hub: h, tex: None, shown: None, qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw, panel: false, dirty: false, job: Default::default(), copied: None,
+            hub: h, screen: Screen::default(), qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw, panel: true, tab: Tab::Image, dirty: false, job: Default::default(), copied: None,
             #[cfg(feature = "essai")]
             born: Instant::now(),
         }))
@@ -101,17 +110,17 @@ fn focus_ring(ui: &Ui, r: &Response, rect: Rect, radius: u8) {
     if r.has_focus() { ui.painter().rect_stroke(rect.expand(3.0), radius + 3, Stroke::new(2.0, VISEUR), StrokeKind::Outside); }
 }
 
-/// Bouton icône + mot. Jaune quand il est actif.
+/// Bouton icône + mot, posé sur une barre. Jaune quand il est actif.
 fn tool(ui: &mut Ui, rect: Rect, glyph: &str, label: &str, on: bool) -> bool {
     let r = ui.interact(rect, ui.scope_id().with(label), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
-    let hov = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.1);
-    let bg = if on { VISEUR } else { PLAN.lerp_to_gamma(LEVE, hov) };
-    let fg = if on { ENCRE } else { TEXTE };
-    ui.painter().rect_filled(rect, 16, bg);
-    ui.painter().text(rect.center_top() + vec2(0.0, rect.height() * 0.36), Align2::CENTER_CENTER, glyph, icon(23.0), fg);
-    ui.painter().text(rect.center_bottom() - vec2(0.0, rect.height() * 0.25), Align2::CENTER_CENTER, label, body(13.5), fg);
-    focus_ring(ui, &r, rect, 16);
+    let hov = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.12);
+    let lit = ui.ctx().animate_bool_with_time(r.id.with("on"), on, 0.16);
+    ui.painter().rect_filled(rect, 14, PLAN.lerp_to_gamma(LEVE, hov).lerp_to_gamma(VISEUR, lit * 0.16));
+    let fg = TEXTE.lerp_to_gamma(VISEUR, lit);
+    ui.painter().text(rect.center_top() + vec2(0.0, rect.height() * 0.38), Align2::CENTER_CENTER, glyph, icon(24.0), fg);
+    ui.painter().text(rect.center_bottom() - vec2(0.0, rect.height() * 0.23), Align2::CENTER_CENTER, label, body(13.0), fg);
+    focus_ring(ui, &r, rect, 14);
     r.clicked()
 }
 
@@ -197,6 +206,15 @@ fn pill(p: &egui::Painter, at: Pos2, right: bool, dot: Option<Color32>, glyph: &
     w
 }
 
+/// Courbe des soixante dernières secondes, de 0 à `top`.
+fn curve(p: &egui::Painter, r: Rect, v: impl Iterator<Item = f32>, top: f32, c: Color32) {
+    let pts: Vec<Pos2> = v.enumerate().map(|(i, y)| pos2(r.left() + i as f32 * r.width() / 59.0, r.bottom() - (y / top).clamp(0.0, 1.0) * r.height())).collect();
+    if pts.len() > 1 { p.add(Shape::line(pts, Stroke::new(2.0, c))); }
+}
+/// La définition telle qu'on en parle : la plus petite dimension, « 4K » au-delà de 1080p.
+fn grade((w, h): (u32, u32)) -> String { match w.min(h) { 0 => "…".into(), n if n > 2000 => "4K".into(), n => format!("{n}p") } }
+fn french(v: f32) -> String { format!("{v:.1}").replace('.', ",") }
+
 fn reset(s: &mut State) { (s.cfg.auto, s.cfg.zoom, s.cfg.pan) = (false, 1.0, [0.0; 2]) }
 fn follow(hub: &Hub) { hub.update(|s| if s.cfg.auto { s.by_hand() } else { s.cfg.auto = true }); hub.save() }
 /// La vue actuelle est-elle cette scène ? Une scène qui suit les visages n'a pas de cadre fixe à comparer.
@@ -207,6 +225,7 @@ fn same(s: &Scene, now: &Scene, cam: &str) -> bool {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { FOND.to_normalized_gamma_f32() }
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) { if let Some(gl) = gl { self.screen.free(gl) } }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let first = self.hub.get().seen.replace(Instant::now()).is_none_or(|t| t.elapsed() > Duration::from_secs(2));
         if first { self.hub.sync(false) }
@@ -226,7 +245,7 @@ impl App {
     #[cfg(feature = "essai")]
     fn capture(&mut self, ctx: &egui::Context) {
         let Ok(path) = std::env::var("MIRETTE_CAPTURE") else { return };
-        if std::env::var("MIRETTE_REGLAGES").is_ok() { self.panel = true }
+        if let Ok(n) = std::env::var("MIRETTE_REGLAGES") { match n.parse::<usize>().ok().and_then(|n| TABS.get(n)) { Some(t) => (self.panel, self.tab) = (true, t.0), None => self.panel = false } }
         ctx.request_repaint();
         let after = std::env::var("MIRETTE_APRES").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0);
         if self.born.elapsed().as_secs_f32() > after {
@@ -364,40 +383,40 @@ impl App {
     /* En service ------------------------------------------------------------ */
     fn live(&mut self, ui: &mut Ui, area: Rect) {
         let hub = self.hub.clone();
-        let rail = 78.0;
-        let ruler = 62.0;
         let mut main = area;
         if self.panel {
-            let w = 316.0;
+            let w = 324.0;
             self.settings(ui, Rect::from_min_max(pos2(area.right() - w, area.top()), area.max));
             main.max.x -= w + 16.0;
         }
-        let room = Rect::from_min_max(main.min, main.max - vec2(0.0, rail + ruler + 14.0));
+        let (top, dock) = (46.0, 84.0);
+        // Assez large, la bague de zoom tient dans la barre ; sinon elle passe au-dessus.
+        let wide = main.width() > 1040.0;
+        let ring = if wide { 0.0 } else { 66.0 };
+        let room = Rect::from_min_max(main.min + vec2(0.0, top), main.max - vec2(0.0, dock + ring + 14.0));
         let k = (room.width() / 16.0).min(room.height() / 9.0);
         let v = Rect::from_center_size(room.center(), vec2(16.0, 9.0) * k);
 
-        // Image telle que les applications la reçoivent.
-        if let Some(f) = hub.latest() {
-            if self.shown != Some(f.at) {
-                self.shown = Some(f.at);
-                let step = ((f.w as f32 / (v.width() * ui.ctx().pixels_per_point())) as usize & !1).max(2);
-                let (size, px) = crate::yuy2::to_rgb(&f.data, f.w, f.h, step);
-                let img = egui::ColorImage::new(size, px);
-                match &mut self.tex { Some(t) => t.set(img, egui::TextureOptions::LINEAR), None => self.tex = Some(ui.ctx().load_texture("vue", img, egui::TextureOptions::LINEAR)) }
-            }
-        } else { self.shown = None }
         let p = ui.painter().clone();
-        let (paused, stats, info, apps, used, cfg, lens, view, mic) = { let s = hub.get(); (s.paused, s.stats, s.phone.clone().unwrap_or_default(), s.apps.clone(), s.in_use(), s.cfg.clone(), s.lens, if s.cfg.auto { s.view } else { (s.cfg.zoom, s.cfg.pan) }, s.mic_wanted()) };
-        let vr = CornerRadius::same(20);
-        match &self.tex {
-            Some(t) if self.shown.is_some() && !paused => { p.add(Shape::Rect(RectShape::filled(v, vr, Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))))); }
-            _ => {
-                p.rect_filled(v, vr, PLAN);
-                let (a, b) = if paused { ("En pause", "Les applications voient une image fixe. Le téléphone se repose.") } else if !info.error.is_empty() { (info.error.as_str(), "Regarde l'écran du téléphone.") } else if info.hidden { ("La page est en arrière-plan", "Remets Mirette au premier plan sur le téléphone.") } else { ("La caméra s'ouvre…", "") };
-                p.text(v.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, a, display(26.0), TEXTE);
-                p.text(v.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, b, body(15.5), DOUX);
-            }
+        let frame = hub.latest();
+        let (paused, info, apps, used, cfg, lens, view, mic, cropped, advice) = { let s = hub.get(); (s.paused, s.phone.clone().unwrap_or_default(), s.apps.clone(), s.in_use(), s.cfg.clone(), s.lens, if s.cfg.auto { s.view } else { (s.cfg.zoom, s.cfg.pan) }, s.mic_wanted(), s.cropped, s.advice()) };
+        self.header(ui, Rect::from_min_size(main.min, vec2(main.width(), top - 12.0)), &info);
+
+        // Image telle que les applications la reçoivent. Trop ancienne, elle se voile : ce n'est plus du direct.
+        let stale = frame.as_ref().is_some_and(|f| f.at.elapsed() > Duration::from_millis(1500));
+        let shown = frame.is_some() && !paused;
+        if let Some(f) = frame.filter(|_| shown) { self.screen.paint(&p, v, f, 20.0) }
+        if !shown || stale {
+            p.rect_filled(v, 20, if shown { FOND.gamma_multiply(0.8) } else { PLAN });
+            let (a, b) = if paused { ("En pause", "Les applications voient une image fixe. Le téléphone se repose.") } else if !info.error.is_empty() { (info.error.as_str(), "Regarde l'écran du téléphone.") } else if info.hidden { ("La page est en arrière-plan", "Rallume le téléphone et remets Mirette au premier plan : l'image revient seule.") } else if stale { ("L'image n'arrive plus", "Le téléphone est peut-être en veille ou trop loin du Wi-Fi.") } else { ("La caméra s'ouvre…", "") };
+            if paused { p.text(v.center() - vec2(0.0, 62.0), Align2::CENTER_CENTER, ic::PAUSE, icon(44.0), VISEUR); }
+            p.text(v.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, a, display(26.0), TEXTE);
+            p.text(v.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, b, body(15.5), DOUX);
         }
+        // Le voyant de tournage : un liseré rouge tant que quelqu'un voit l'image.
+        let red = ui.ctx().animate_bool_with_time(ui.scope_id().with("direct"), used && !paused, 0.25);
+        if red > 0.0 { p.rect_stroke(v, 20, Stroke::new(3.0, DIRECT.gamma_multiply(red)), StrokeKind::Outside); }
+
         // Glisser déplace le cadre, la molette zoome, double-clic remet à zéro.
         let r = ui.interact(v, ui.scope_id().with("vue"), Sense::click_and_drag());
         if view.0 > 1.0 || cfg.framing == Framing::Fill {
@@ -413,43 +432,62 @@ impl App {
             let w = ui.input(|i| i.smooth_scroll_delta().y);
             if w != 0.0 { hub.update(|s| { s.by_hand(); s.cfg.zoom = (s.cfg.zoom * (w * 0.004).exp()).clamp(1.0, 5.0) }) }
         }
+        // La règle des tiers, le temps de cadrer.
+        let thirds = ui.ctx().animate_bool_with_time(ui.scope_id().with("tiers"), r.dragged() && shown, 0.15);
+        if thirds > 0.0 {
+            let s = Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.4 * thirds));
+            for t in [1.0 / 3.0, 2.0 / 3.0] {
+                p.vline(v.left() + v.width() * t, v.y_range(), s);
+                p.hline(v.x_range(), v.top() + v.height() * t, s);
+            }
+        }
 
         // Rouge seulement quand quelqu'un voit vraiment l'image.
         let who = match apps.as_slice() { [] => "une application".to_string(), [a] => a.clone(), [a, ..] => format!("{a} et {} de plus", apps.len() - 1) };
         let (dot, text) = if paused { (DOUX, "En pause".into()) } else if used { (DIRECT, format!("En direct dans {who}{}", if mic { ", micro ouvert" } else { "" })) } else if mic { (DIRECT, "Une application écoute le micro".into()) } else { (VISEUR, "Aperçu, personne ne te voit".into()) };
         pill(&p, v.min + vec2(14.0, 14.0), false, Some(dot), "", &text);
-        let mut rx = v.right() - 14.0;
-        if let Some(b) = info.battery {
-            rx -= pill(&p, pos2(rx, v.top() + 14.0), true, None, if info.charging { ic::CHARGING } else { ic::BATTERY }, &if b <= 0.15 && !info.charging { format!("{:.0} %, branche-le", b * 100.0) } else { format!("{:.0} %", b * 100.0) }) + 8.0;
+
+        // Les scènes enregistrées restent sous la main, dans l'image.
+        let now = cfg.scene();
+        let mut sx = v.left() + 14.0;
+        for (i, s) in cfg.scenes.iter().enumerate() {
+            let Some(s) = s else { continue };
+            let r = Rect::from_min_size(pos2(sx, v.bottom() - 52.0), vec2(38.0, 38.0));
+            if slot(ui, r, i + 1, true, same(s, &now, &info.cam)).on_hover_text(format!("Scène {}", i + 1)).clicked() { hub.recall(i) }
+            sx += 44.0;
         }
-        if self.shown.is_some() && !paused && v.width() > 620.0 {
-            let ms = stats.pc_ms + info.encode_ms + stats.rtt_ms / 2.0;
-            pill(&p, pos2(rx, v.top() + 14.0), true, None, "", &format!("{:.0} i/s, {ms:.0} ms", stats.fps));
+        // Où se trouve le cadre dans ce que filme le téléphone.
+        let mut free = v.right() - 14.0;
+        if let Some((c, (w, h))) = cropped.filter(|(c, (w, h))| shown && !stale && (c.w * 100 < w * 97 || c.h * 100 < h * 97)) {
+            let k = (112.0 / w as f32).min(84.0 / h as f32);
+            let m = Rect::from_min_size(v.max - vec2(14.0, 14.0) - vec2(w as f32, h as f32) * k, vec2(w as f32, h as f32) * k);
+            p.rect_filled(m, 6, FOND.gamma_multiply(0.7));
+            p.rect_stroke(m, 6, Stroke::new(1.0, DOUX.gamma_multiply(0.7)), StrokeKind::Inside);
+            let x = if cfg.mirror { w - c.x - c.w } else { c.x };
+            p.rect_stroke(Rect::from_min_size(m.min + vec2(x as f32, c.y as f32) * k, vec2(c.w as f32, c.h as f32) * k), 4, Stroke::new(2.0, VISEUR), StrokeKind::Inside);
+            free = m.left() - 12.0;
+        }
+        if let Some(t) = advice.filter(|_| shown && !stale) {
+            let wrap = (free - sx - 60.0).max(120.0);
+            let g = p.layout(t.into(), semi(14.0), TEXTE, wrap);
+            let size = g.size() + vec2(58.0, 20.0);
+            let r = Rect::from_min_size(pos2(((sx + free) / 2.0 - size.x / 2.0).max(sx), v.bottom() - 14.0 - size.y), size);
+            p.rect_filled(r, 14, FOND.gamma_multiply(0.9));
+            p.text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, ic::INFO, icon(21.0), VISEUR);
+            p.galley(pos2(r.left() + 44.0, r.center().y - g.size().y / 2.0), g, TEXTE);
         }
 
-        self.ruler(ui, Rect::from_min_size(pos2(main.left(), main.bottom() - rail - ruler - 4.0), vec2(main.width(), ruler)), view.0);
-        // Les scènes enregistrées restent sous la main, à gauche de la bague.
-        if main.width() > 460.0 + 2.0 * 128.0 {
-            let now = cfg.scene();
-            let mut sx = main.left();
-            for (i, s) in cfg.scenes.iter().enumerate() {
-                let Some(s) = s else { continue };
-                let r = Rect::from_min_size(pos2(sx, main.bottom() - rail - ruler + 10.0), vec2(38.0, 38.0));
-                if slot(ui, r, i + 1, true, same(s, &now, &info.cam)).on_hover_text(format!("Scène {}", i + 1)).clicked() { hub.recall(i) }
-                sx += 44.0;
-            }
-        }
-
-        // Rangée du bas : les objectifs à gauche, les gestes à droite.
-        let row = Rect::from_min_max(pos2(main.left(), main.bottom() - rail), main.max);
+        // La barre : les objectifs à gauche, le zoom au milieu, les gestes à droite.
+        let row = Rect::from_min_max(pos2(main.left(), main.bottom() - dock), main.max);
+        p.rect_filled(row, 20, PLAN);
         let mut tools: Vec<(&str, &str, bool, u8)> = vec![(if paused { ic::PLAY } else { ic::PAUSE }, if paused { "Reprendre" } else { "Pause" }, paused, 0), (ic::FLIP, "Miroir", cfg.mirror, 1), (ic::FOLLOW, "Suivre", cfg.auto, 4)];
         if info.torch { tools.push((ic::FLASH, "Lampe", lens.torch, 2)) }
-        tools.push((ic::SLIDERS, "Réglages", self.panel, 3));
-        let bw = 90.0;
-        let mut bx = row.right() - tools.len() as f32 * (bw + 8.0) + 8.0;
-        let edge = bx - 16.0;
+        tools.push((ic::SLIDERS, "Panneau", self.panel, 3));
+        let bw = 78.0;
+        let mut bx = row.right() - tools.len() as f32 * (bw + 4.0) - 4.0;
+        let edge = bx - 12.0;
         for (g, l, on, id) in tools {
-            if tool(ui, Rect::from_min_size(pos2(bx, row.top()), vec2(bw, rail)), g, l, on) {
+            if tool(ui, Rect::from_min_size(pos2(bx, row.top() + 8.0), vec2(bw, dock - 16.0)), g, l, on) {
                 match id {
                     0 => hub.update(|s| s.paused = !s.paused),
                     1 => { hub.update(|s| s.cfg.mirror = !s.cfg.mirror); hub.save() }
@@ -458,28 +496,61 @@ impl App {
                     _ => self.panel = !self.panel,
                 }
             }
-            bx += bw + 8.0;
+            bx += bw + 4.0;
         }
-        let mut cx = row.left();
+        let limit = if wide { row.left() + (edge - row.left()) * 0.55 } else { edge };
         let n = info.cams.len();
-        for c in &info.cams {
-            let g = p.layout_no_wrap(c.label.clone(), semi(15.0), TEXTE);
-            let w = g.size().x + 32.0;
-            if cx + w > edge {
-                if n > 1 && cx + 60.0 <= edge + 60.0 && button(ui, Rect::from_min_size(pos2(cx, row.center().y - 21.0), vec2((edge - cx).clamp(44.0, 90.0), 42.0)), "Suivant", false) { self.next_cam() }
-                break;
-            }
-            let r = Rect::from_min_size(pos2(cx, row.center().y - 21.0), vec2(w, 42.0));
+        let mut cx = row.left() + 14.0;
+        let widths: Vec<_> = info.cams.iter().map(|c| p.layout_no_wrap(c.label.clone(), semi(14.5), TEXTE)).collect();
+        // Tous les objectifs s'ils tiennent, sinon celui en cours et un bouton pour passer au suivant.
+        let fits = cx + widths.iter().map(|g| g.size().x + 36.0).sum::<f32>() <= limit;
+        for (c, g) in info.cams.iter().zip(widths) {
             let on = c.id == info.cam;
+            if !fits && !on { continue }
+            let room = (limit - cx - if fits { 0.0 } else { 108.0 }).max(60.0);
+            let w = (g.size().x + 30.0).min(room);
+            let r = Rect::from_min_size(pos2(cx, row.center().y - 20.0), vec2(w, 40.0));
             let resp = ui.interact(r, ui.scope_id().with(("cam", &c.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &c.label));
-            if on { p.rect_stroke(r, 21, Stroke::new(2.0, VISEUR), StrokeKind::Inside); } else { p.rect_filled(r, 21, if resp.hovered() { LEVE } else { PLAN }); }
-            p.galley(r.center() - g.size() / 2.0, g, TEXTE);
-            focus_ring(ui, &resp, r, 21);
+            p.rect_filled(r, 20, if on { PLAN.lerp_to_gamma(VISEUR, 0.16) } else if resp.hovered() { HAUT } else { LEVE });
+            p.with_clip_rect(r.shrink2(vec2(10.0, 0.0))).galley(pos2(r.left() + 15.0, r.center().y - g.size().y / 2.0), g, if on { VISEUR } else { TEXTE });
+            if on { p.rect_stroke(r, 20, Stroke::new(1.5, VISEUR), StrokeKind::Inside); }
+            focus_ring(ui, &resp, r, 20);
             if resp.clicked() && !on { hub.set_lens(&c.id) }
-            cx += w + 8.0;
+            cx += w + 6.0;
         }
-        if n == 0 { p.text(row.left_center(), Align2::LEFT_CENTER, &info.name, semi(16.0), TEXTE); }
+        if !fits && n > 1 && button(ui, Rect::from_min_size(pos2(cx + 2.0, row.center().y - 20.0), vec2(96.0, 40.0)), "Suivant", false) { self.next_cam() }
+        if n == 0 { p.text(row.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, &info.name, semi(15.0), TEXTE); }
+
+        let ring = if wide { Rect::from_min_max(pos2(limit + 8.0, row.top() + 8.0), pos2(edge - 4.0, row.bottom() - 6.0)) } else { Rect::from_min_max(pos2(main.left(), row.top() - 68.0), pos2(main.right(), row.top() - 6.0)) };
+        self.ruler(ui, ring, view.0);
+    }
+
+    /// Le téléphone à gauche, la santé de la liaison à droite.
+    fn header(&mut self, ui: &mut Ui, rect: Rect, info: &crate::hub::Info) {
+        let p = ui.painter().clone();
+        let (stats, delay, pulse, fps) = { let s = self.hub.get(); (s.stats, s.delay(), s.pulse.clone(), s.cfg.film().2 as f32) };
+        let mid = rect.center().y;
+        p.text(pos2(rect.left(), mid), Align2::LEFT_CENTER, ic::EYE, icon(28.0), VISEUR);
+        let mut x = p.text(pos2(rect.left() + 38.0, mid), Align2::LEFT_CENTER, "Mirette", display(20.0), TEXTE).right() + 16.0;
+        let low = info.battery.is_some_and(|b| b <= 0.15 && !info.charging);
+        x = p.text(pos2(x, mid + 1.0), Align2::LEFT_CENTER, &info.name, body(15.0), DOUX).right() + 14.0;
+        if let Some(b) = info.battery {
+            let c = if low { VISEUR } else { DOUX };
+            x = p.text(pos2(x, mid), Align2::LEFT_CENTER, if info.charging { ic::CHARGING } else { ic::BATTERY }, icon(21.0), c).right() + 5.0;
+            p.text(pos2(x, mid + 1.0), Align2::LEFT_CENTER, format!("{:.0} %{}", b * 100.0, if low { ", branche-le" } else { "" }), body(15.0), c);
+        }
+        if stats.size.0 == 0 { return }
+        let g = p.layout_no_wrap(format!("{}   {:.0} i/s   {delay:.0} ms", grade(stats.size), stats.fps), semi(14.0), TEXTE);
+        let r = Rect::from_min_max(pos2(rect.right() - g.size().x - 112.0, rect.top()), rect.max);
+        let resp = ui.interact(r, ui.scope_id().with("sante"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Voir la qualité de la liaison");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Voir la qualité de la liaison"));
+        p.rect_filled(r, 17, if resp.hovered() { LEVE } else { PLAN });
+        let steady = stats.fps > fps * 0.85;
+        curve(&p, Rect::from_min_size(r.min + vec2(14.0, 9.0), vec2(70.0, rect.height() - 18.0)), pulse.iter().map(|v| v.0), fps * 1.15, if steady { DOUX } else { VISEUR });
+        p.galley(pos2(r.left() + 96.0, r.center().y - g.size().y / 2.0), g, TEXTE);
+        focus_ring(ui, &resp, r, 17);
+        if resp.clicked() { (self.panel, self.tab) = (true, Tab::Qualite) }
     }
 
     /// La bague de zoom : une règle graduée qui glisse sous un repère fixe.
@@ -519,102 +590,132 @@ impl App {
         let p = ui.painter().clone();
         p.rect_filled(rect, 20, PLAN);
         let (cfg, lens, info, v4l) = { let s = hub.get(); (s.cfg.clone(), s.lens, s.phone.clone().unwrap_or_default(), s.v4l.clone()) };
-        let inner = rect.shrink(18.0);
+        let tw = (rect.width() - 16.0) / 4.0;
+        for (i, (t, g, l)) in TABS.into_iter().enumerate() {
+            if tool(ui, Rect::from_min_size(rect.min + vec2(8.0 + tw * i as f32, 8.0), vec2(tw, 62.0)), g, l, self.tab == t) { self.tab = t }
+        }
+        p.hline(rect.x_range(), rect.top() + 78.0, Stroke::new(1.0, LEVE));
+        let inner = Rect::from_min_max(rect.min + vec2(18.0, 84.0), rect.max - vec2(18.0, 14.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-        egui::ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink(false).show(&mut child, |ui| {
             let w = ui.available_width();
             let title = |ui: &mut Ui, t: &str| { ui.add_space(12.0); ui.label(egui::RichText::new(t).font(semi(15.0))); ui.add_space(5.0); };
             let line = |ui: &mut Ui, h: f32| ui.allocate_exact_size(vec2(w, h), Sense::hover()).0;
             let note = |ui: &mut Ui, t: &str| { ui.add_space(5.0); ui.label(egui::RichText::new(t).font(body(14.0)).color(DOUX)); };
-            ui.label(egui::RichText::new(&info.name).font(display(21.0)));
-            title(ui, "Rendu");
-            const LOOKS: [(Look, &str); 4] = [(Look { light: 0.0, contrast: 0.0, sat: 0.0, warm: 0.0 }, "Naturel"), (Look { light: 0.1, contrast: 0.05, sat: 0.1, warm: 0.55 }, "Chaud"), (Look { light: 0.05, contrast: 0.3, sat: 0.4, warm: 0.0 }, "Vif"), (Look { light: 0.0, contrast: 0.2, sat: -1.0, warm: 0.0 }, "N & B")];
-            let r = line(ui, 40.0);
-            if let Some(v) = choice(ui, r, cfg.look, &LOOKS) { hub.update(|s| s.cfg.look = v); hub.save() }
-            ui.add_space(6.0);
-            for (name, get) in [("Éclairage", (|l| &mut l.light) as fn(&mut Look) -> &mut f32), ("Contraste", |l| &mut l.contrast), ("Couleurs", |l| &mut l.sat), ("Chaleur", |l| &mut l.warm)] {
-                let r = line(ui, 30.0);
-                p.with_clip_rect(ui.clip_rect()).text(r.left_center(), Align2::LEFT_CENTER, name, body(14.0), DOUX);
-                let mut l = cfg.look;
-                if let Some(v) = slider(ui, r.with_min_x(r.left() + 82.0), name, *get(&mut l), [-1.0, 1.0]) {
-                    // Un cran au milieu, pour retrouver le neutre sans viser.
-                    *get(&mut l) = if v.abs() < 0.06 { 0.0 } else { (v * 50.0).round() / 50.0 };
-                    hub.update(|s| s.cfg.look = l);
-                    self.dirty = true;
-                }
-            }
-            if self.dirty && !ui.input(|i| i.pointer.any_down()) { self.dirty = false; hub.save() }
-            title(ui, "Scènes");
-            let r = line(ui, 42.0);
-            let (sw, now) = ((w - 16.0) / 3.0, cfg.scene());
-            for (i, s) in cfg.scenes.iter().enumerate() {
-                let r = Rect::from_min_size(r.min + vec2((sw + 8.0) * i as f32, 0.0), vec2(sw, 42.0));
-                let resp = slot(ui, r, i + 1, s.is_some(), s.as_ref().is_some_and(|s| same(s, &now, &info.cam)));
-                if resp.clicked() { if s.is_some() { hub.recall(i) } else { hub.keep(i) } }
-                if resp.secondary_clicked() { hub.keep(i) }
-            }
-            note(ui, "« + » garde l'objectif, le cadre et le rendu. Clic droit pour remplacer une scène. Touches 1, 2 et 3.");
-            title(ui, "Cadrage");
-            let r = line(ui, 40.0);
-            if let Some(v) = choice(ui, r, cfg.framing, &[(Framing::Fill, "Remplir"), (Framing::Fit, "Tout montrer")]) { hub.update(|s| s.cfg.framing = v); hub.save() }
-            if let Some([lo, hi, _]) = info.ev {
-                title(ui, "Luminosité");
-                let r = line(ui, 30.0);
-                if let Some(v) = slider(ui, r, "Luminosité", lens.ev, [lo, hi]) { hub.update(|s| s.lens.ev = (v * 10.0).round() / 10.0) }
-            }
-            if let Some([lo, hi, _]) = info.zoom {
-                title(ui, "Zoom de l'objectif");
-                let r = line(ui, 30.0);
-                if let Some(v) = slider(ui, r, "Zoom de l'objectif", lens.zoom.unwrap_or(lo.max(1.0)), [lo, hi]) { hub.update(|s| s.lens.zoom = Some((v * 10.0).round() / 10.0)) }
-            }
-            if info.lock {
-                title(ui, "Netteté et lumière");
-                let r = line(ui, 40.0);
-                if let Some(v) = choice(ui, r, lens.lock, &[(false, "Automatiques"), (true, "Figées")]) { hub.update(|s| s.lens.lock = v) }
-            }
-            title(ui, "Micro du téléphone");
-            let r = line(ui, 40.0);
-            if let Some(v) = choice(ui, r, cfg.mic, &[(false, "Coupé"), (true, "Disponible")]) { hub.update(|s| s.cfg.mic = v); hub.save() }
-            if cfg.mic { note(ui, if info.mic_error.is_empty() { "Choisis le micro « Mirette » dans ton application. Il ne s'ouvre que si elle écoute." } else { &info.mic_error }) }
-            title(ui, "Définition");
-            let r = line(ui, 40.0);
-            if let Some(v) = choice(ui, r, cfg.height, &[(720, "720p"), (1080, "1080p")]) { hub.update(|s| s.cfg.height = v); hub.save() }
-            title(ui, "Images par seconde");
-            let r = line(ui, 40.0);
-            if let Some(v) = choice(ui, r, cfg.fps, &[(30, "30"), (60, "60")]) { hub.update(|s| s.cfg.fps = v); hub.save() }
-            if cfg.fps == 60 { note(ui, "Plus fluide, mais le téléphone chauffe davantage.") }
-            title(ui, "Discord, Zoom et Brave");
-            match v4l {
-                V4l::Ready(dev) => note(ui, &format!("Prêts : ils voient « Mirette » ({dev}).")),
-                V4l::Missing => {
-                    note(ui, "Ils ne voient que les caméras classiques. Il leur faut le module v4l2loopback, installé une fois.");
-                    ui.add_space(8.0);
-                    let job = self.job.lock().unwrap().clone();
+            match self.tab {
+                Tab::Image => {
+                    title(ui, "Rendu");
+                    const LOOKS: [(Look, &str); 4] = [(Look { light: 0.0, contrast: 0.0, sat: 0.0, warm: 0.0 }, "Naturel"), (Look { light: 0.1, contrast: 0.05, sat: 0.1, warm: 0.55 }, "Chaud"), (Look { light: 0.05, contrast: 0.3, sat: 0.4, warm: 0.0 }, "Vif"), (Look { light: 0.0, contrast: 0.2, sat: -1.0, warm: 0.0 }, "N & B")];
                     let r = line(ui, 40.0);
-                    if button(ui, r, if job.0 { "Installation…" } else { "Installer" }, false) { self.root(cam_v4l::INSTALL.into(), |_| ()) }
-                    if !job.1.is_empty() { note(ui, &job.1) }
+                    if let Some(v) = choice(ui, r, cfg.look, &LOOKS) { hub.update(|s| s.cfg.look = v); hub.save() }
+                    ui.add_space(6.0);
+                    for (name, get) in [("Éclairage", (|l| &mut l.light) as fn(&mut Look) -> &mut f32), ("Contraste", |l| &mut l.contrast), ("Couleurs", |l| &mut l.sat), ("Chaleur", |l| &mut l.warm)] {
+                        let r = line(ui, 30.0);
+                        p.with_clip_rect(ui.clip_rect()).text(r.left_center(), Align2::LEFT_CENTER, name, body(14.0), DOUX);
+                        let mut l = cfg.look;
+                        if let Some(v) = slider(ui, r.with_min_x(r.left() + 82.0), name, *get(&mut l), [-1.0, 1.0]) {
+                            // Un cran au milieu, pour retrouver le neutre sans viser.
+                            *get(&mut l) = if v.abs() < 0.06 { 0.0 } else { (v * 50.0).round() / 50.0 };
+                            hub.update(|s| s.cfg.look = l);
+                            self.dirty = true;
+                        }
+                    }
+                    if self.dirty && !ui.input(|i| i.pointer.any_down()) { self.dirty = false; hub.save() }
+                    if let Some([lo, hi, _]) = info.ev {
+                        title(ui, "Luminosité");
+                        let r = line(ui, 30.0);
+                        if let Some(v) = slider(ui, r, "Luminosité", lens.ev, [lo, hi]) { hub.update(|s| s.lens.ev = (v * 10.0).round() / 10.0) }
+                    }
+                    if info.lock {
+                        title(ui, "Netteté et lumière");
+                        let r = line(ui, 40.0);
+                        if let Some(v) = choice(ui, r, lens.lock, &[(false, "Automatiques"), (true, "Figées")]) { hub.update(|s| s.lens.lock = v) }
+                    }
+                }
+                Tab::Cadre => {
+                    title(ui, "Cadrage");
+                    let r = line(ui, 40.0);
+                    if let Some(v) = choice(ui, r, cfg.framing, &[(Framing::Fill, "Remplir"), (Framing::Fit, "Tout montrer")]) { hub.update(|s| s.cfg.framing = v); hub.save() }
+                    title(ui, "Scènes");
+                    let r = line(ui, 42.0);
+                    let (sw, now) = ((w - 16.0) / 3.0, cfg.scene());
+                    for (i, s) in cfg.scenes.iter().enumerate() {
+                        let r = Rect::from_min_size(r.min + vec2((sw + 8.0) * i as f32, 0.0), vec2(sw, 42.0));
+                        let resp = slot(ui, r, i + 1, s.is_some(), s.as_ref().is_some_and(|s| same(s, &now, &info.cam)));
+                        if resp.clicked() { if s.is_some() { hub.recall(i) } else { hub.keep(i) } }
+                        if resp.secondary_clicked() { hub.keep(i) }
+                    }
+                    note(ui, "« + » garde l'objectif, le cadre et le rendu. Clic droit pour remplacer une scène. Touches 1, 2 et 3.");
+                    if let Some([lo, hi, _]) = info.zoom {
+                        title(ui, "Zoom de l'objectif");
+                        let r = line(ui, 30.0);
+                        if let Some(v) = slider(ui, r, "Zoom de l'objectif", lens.zoom.unwrap_or(lo.max(1.0)), [lo, hi]) { hub.update(|s| s.lens.zoom = Some((v * 10.0).round() / 10.0)) }
+                    }
+                }
+                Tab::Qualite => {
+                    let (st, pulse, delay) = { let s = hub.get(); (s.stats, s.pulse.clone(), s.delay()) };
+                    ui.add_space(12.0);
+                    let cells = [(format!("{:.0}", st.fps), "images / seconde"), (format!("{delay:.0} ms"), "de retard"), (if st.size.0 > 0 { format!("{}×{}", st.size.0, st.size.1) } else { "…".into() }, "reçus"), (french(st.kbps / 1000.0), "Mbit/s")];
+                    for pair in cells.chunks(2) {
+                        let r = line(ui, 66.0);
+                        for (i, (v, l)) in pair.iter().enumerate() {
+                            let c = Rect::from_min_size(r.min + vec2((w / 2.0 + 4.0) * i as f32, 0.0), vec2(w / 2.0 - 4.0, 66.0));
+                            let p = ui.painter();
+                            p.rect_filled(c, 12, FOND);
+                            p.text(c.min + vec2(14.0, 10.0), Align2::LEFT_TOP, v, display(20.0), TEXTE);
+                            p.text(c.left_bottom() + vec2(14.0, -10.0), Align2::LEFT_BOTTOM, l, body(13.0), DOUX);
+                        }
+                        ui.add_space(2.0);
+                    }
+                    let r = line(ui, 74.0);
+                    ui.painter().rect_filled(r, 12, FOND);
+                    let (g, fps) = (r.shrink2(vec2(14.0, 14.0)), cfg.film().2 as f32);
+                    curve(ui.painter(), g, pulse.iter().map(|v| v.0), fps * 1.15, VISEUR);
+                    curve(ui.painter(), g, pulse.iter().map(|v| v.1), 150.0, DOUX);
+                    note(ui, "La dernière minute. En jaune la fluidité, en gris le retard : deux lignes plates, tout va bien.");
+                    if st.fps > 0.0 && !st.hw { note(ui, "L'image est décodée par le processeur, faute de carte graphique compatible.") }
+                    title(ui, "Définition");
+                    let r = line(ui, 40.0);
+                    if let Some(v) = choice(ui, r, cfg.height, &[(720, "720p"), (1080, "1080p"), (2160, "4K")]) { hub.update(|s| s.cfg.height = v); hub.save() }
+                    if cfg.height == 2160 { note(ui, "Filmé en 4K, envoyé en 1080p aux applications : le zoom et le suivi restent nets. Demande un bon Wi-Fi, et le téléphone chauffe davantage.") }
+                    else {
+                        title(ui, "Images par seconde");
+                        let r = line(ui, 40.0);
+                        if let Some(v) = choice(ui, r, cfg.fps, &[(30, "30"), (60, "60")]) { hub.update(|s| s.cfg.fps = v); hub.save() }
+                        if cfg.fps == 60 { note(ui, "Plus fluide, mais le téléphone chauffe davantage.") }
+                    }
+                }
+                Tab::Reglages => {
+                    title(ui, "Micro du téléphone");
+                    let r = line(ui, 40.0);
+                    if let Some(v) = choice(ui, r, cfg.mic, &[(false, "Coupé"), (true, "Disponible")]) { hub.update(|s| s.cfg.mic = v); hub.save() }
+                    if cfg.mic { note(ui, if info.mic_error.is_empty() { "Choisis le micro « Mirette » dans ton application. Il ne s'ouvre que si elle écoute." } else { &info.mic_error }) }
+                    title(ui, "Discord, Zoom et Brave");
+                    match v4l {
+                        V4l::Ready(dev) => note(ui, &format!("Prêts : ils voient « Mirette » ({dev}).")),
+                        V4l::Missing => {
+                            note(ui, "Ils ne voient que les caméras classiques. Il leur faut le module v4l2loopback, installé une fois.");
+                            ui.add_space(8.0);
+                            let job = self.job.lock().unwrap().clone();
+                            let r = line(ui, 40.0);
+                            if button(ui, r, if job.0 { "Installation…" } else { "Installer" }, false) { self.root(cam_v4l::INSTALL.into(), |_| ()) }
+                            if !job.1.is_empty() { note(ui, &job.1) }
+                        }
+                    }
+                    title(ui, "Lancer à l'ouverture de session");
+                    let auto = crate::autostart().is_file();
+                    let r = line(ui, 40.0);
+                    if let Some(v) = choice(ui, r, auto, &[(false, "Non"), (true, "Oui, en fond")]) { crate::set_autostart(v) }
+                    title(ui, "Téléphone");
+                    let r = line(ui, 40.0);
+                    if button(ui, r, "Oublier ce téléphone", false) {
+                        hub.update(|s| { s.cfg.token = crate::hub::random_token(); s.cfg.cam.clear(); s.cfg.paired = false });
+                        hub.save();
+                        std::thread::spawn(crate::rtc::stop);
+                    }
+                    note(ui, "Le code change : l'ancien lien ne marche plus.");
                 }
             }
-            title(ui, "Lancer à l'ouverture de session");
-            let auto = crate::autostart().is_file();
-            let r = line(ui, 40.0);
-            if let Some(v) = choice(ui, r, auto, &[(false, "Non"), (true, "Oui, en fond")]) { crate::set_autostart(v) }
-            title(ui, "Téléphone");
-            let r = line(ui, 40.0);
-            if button(ui, r, "Oublier ce téléphone", false) {
-                hub.update(|s| { s.cfg.token = crate::hub::random_token(); s.cfg.cam.clear(); s.cfg.paired = false });
-                hub.save();
-                std::thread::spawn(crate::rtc::stop);
-                self.panel = false;
-            }
-            note(ui, "Le code change : l'ancien lien ne marche plus.");
         });
-        let x = Rect::from_center_size(rect.right_top() + vec2(-28.0, 30.0), vec2(34.0, 34.0));
-        let r = ui.interact(x, ui.scope_id().with("fermer"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Fermer les réglages"));
-        if r.hovered() { p.rect_filled(x, 10, LEVE); }
-        p.text(x.center(), Align2::CENTER_CENTER, ic::X, icon(19.0), DOUX);
-        focus_ring(ui, &r, x, 10);
-        if r.clicked() { self.panel = false }
     }
 }

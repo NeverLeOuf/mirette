@@ -1,6 +1,7 @@
 //! Liaison WebRTC avec le téléphone : une seule à la fois, la dernière gagne.
-use crate::{hub::{Hub, Info}, net, video::Decoder};
+use crate::{hub::{Hub, Info}, net, pace::Pace, video::Decoder};
 use std::{
+    collections::VecDeque,
     net::{IpAddr, SocketAddr, UdpSocket},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}},
     thread::JoinHandle,
@@ -27,16 +28,47 @@ fn halt(cur: &mut Option<(Sender<Ev>, JoinHandle<()>)>) {
     }
 }
 
+/// Formats H.264 acceptés, au niveau 5.2. Au niveau 3.1, celui que tout le monde annonce par défaut, un iPhone
+/// se limite à 1280×720 ou à 13 images par seconde en 1080p. Le profil « High » est nettement plus fin à débit égal.
+const H264: [(u8, u8, bool, u32); 8] = [
+    (114, 115, true, 0x640c34), (116, 117, true, 0x640034), (123, 119, true, 0x4d0034), (108, 109, true, 0x42e034),
+    (127, 121, true, 0x420034), (124, 120, false, 0x42e034), (125, 107, false, 0x420034), (35, 36, false, 0x4d0034),
+];
+
+/// Met le meilleur format en tête de la réponse (c'est lui que le téléphone emploie) et le fait partir à plein débit :
+/// sans cela, l'image reste floue plusieurs secondes.
+fn tune(sdp: &str, kbps: u32, high: bool) -> String {
+    let grade = |pt: &str| {
+        let has = |k: &str| sdp.lines().find_map(|l| l.strip_prefix(&format!("a={k}:{pt} "))).unwrap_or_default().to_lowercase();
+        let (map, fmt) = (has("rtpmap"), has("fmtp"));
+        if map.starts_with("h264") {
+            let p = ["profile-level-id=640c", "profile-level-id=6400", "profile-level-id=4d", "profile-level-id=42e0"].iter().position(|p| fmt.contains(p)).unwrap_or(4);
+            (if high { p } else { 4 - p }) + if fmt.contains("packetization-mode=1") { 0 } else { 5 }
+        } else if map.starts_with("vp8") { 20 } else if map.starts_with("rtx") { 40 } else { 30 }
+    };
+    sdp.lines().map(|l| {
+        if l.starts_with("m=video ") {
+            let mut w: Vec<&str> = l.split(' ').collect();
+            if w.len() > 3 { w[3..].sort_by_key(|pt| grade(pt)) }
+            return w.join(" ") + "\r\n";
+        }
+        let video = l.strip_prefix("a=fmtp:").and_then(|r| r.split(' ').next()).is_some_and(|pt| grade(pt) < 20);
+        if video { format!("{l};x-google-start-bitrate={};x-google-min-bitrate=1500\r\n", kbps * 6 / 10) } else { format!("{l}\r\n") }
+    }).collect()
+}
+
 pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String> {
     // Les adresses annoncées par le téléphone sont masquées (.local) : c'est lui qui nous joint.
     let sdp: String = sdp.lines().filter(|l| !l.starts_with("a=candidate")).map(|l| format!("{l}\r\n")).collect();
     let offer = SdpOffer::from_sdp_string(&sdp).map_err(|e| e.to_string())?;
-    let mut rtc = RtcConfig::new().clear_codecs().enable_opus(true, false).enable_h264(true).enable_vp9(true).enable_vp8(true)
-        .set_reordering_size_video(256).set_stats_interval(Some(Duration::from_secs(1))).build(Instant::now());
+    let mut rtc = RtcConfig::new().clear_codecs().enable_opus(true, false).enable_vp9(true).enable_vp8(true)
+        .set_reordering_size_video(256).set_stats_interval(Some(Duration::from_secs(1)));
+    for (pt, rtx, mode, profile) in H264 { rtc.codec_config().add_h264(pt.into(), Some(rtx.into()), mode, profile) }
+    let mut rtc = rtc.build(Instant::now());
 
     // L'offre est validée avant de couper la liaison existante.
     let mut cur = CURRENT.lock().unwrap();
-    let port = hub.get().cfg.port;
+    let (port, kbps) = { let s = hub.get(); (s.cfg.port, s.cfg.kbps()) };
     let answer = {
         let ips = net::addresses();
         for (_, ip) in &ips {
@@ -77,11 +109,11 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
         // Les lecteurs rendent le port au plus tard après leur délai de lecture.
         std::thread::sleep(Duration::from_millis(120));
         *h.phone_tx.lock().unwrap() = None;
-        h.update(|s| { s.phone = None; s.stats = Default::default() });
+        h.update(|s| { s.phone = None; s.stats = Default::default(); s.pulse.clear() });
         h.clear();
     }).unwrap();
     *cur = Some((tx, j));
-    Ok(answer)
+    Ok(tune(&answer, kbps, crate::video::high_ready()))
 }
 
 fn warn(text: String) {
@@ -102,11 +134,18 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
     let (mut sw, mut need_key, mut asked) = (false, true, Instant::now() - Duration::from_secs(9));
     let (mut frames, mut bytes, mut since) = (0u32, 0usize, Instant::now());
     let mut low = false;
+    // Images reçues qui attendent leur tour.
+    let mut pace = Pace::default();
+    let mut queue: VecDeque<(Instant, Vec<u8>, Instant)> = VecDeque::new();
     let born = Instant::now();
     let mut connected = false;
     let err = |e: str0m::RtcError| e.to_string();
     loop {
         if !connected && born.elapsed() > Duration::from_secs(20) { return Err("le téléphone n'a pas pu joindre le PC en UDP (pare-feu ?)".into()) }
+        while queue.front().is_some_and(|q| q.0 <= Instant::now()) {
+            let (_, data, at) = queue.pop_front().unwrap();
+            if let Some((v, _)) = &mut dec { v.push(hub, data, at) }
+        }
         // Tout ce que la liaison veut émettre, puis l'heure du prochain réveil.
         let deadline = loop {
             match rtc.poll_output().map_err(err)? {
@@ -128,10 +167,17 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                         #[derive(serde::Deserialize)]
                         struct Wish { ask: Ask }
                         #[derive(serde::Deserialize)]
-                        struct Ask { cam: Option<String>, torch: Option<bool> }
-                        if let Ok(Wish { ask }) = serde_json::from_slice(&d.data) {
+                        struct Ask { cam: Option<String>, torch: Option<bool>, paused: Option<bool>, auto: Option<bool> }
+                        #[derive(serde::Deserialize)]
+                        struct Ping { ping: u64 }
+                        // Le téléphone vérifie que nous sommes toujours là, surtout après une mise en veille.
+                        if let Ok(Ping { ping }) = serde_json::from_slice(&d.data) {
+                            if let Some(mut c) = rtc.channel(d.id) { let _ = c.write(false, format!(r#"{{"t":"pong","n":{ping}}}"#).as_bytes()); }
+                        } else if let Ok(Wish { ask }) = serde_json::from_slice(&d.data) {
                             if let Some(c) = ask.cam { hub.set_lens(&c) }
                             if let Some(t) = ask.torch { hub.update(|s| s.lens.torch = t) }
+                            if let Some(p) = ask.paused { hub.update(|s| s.paused = p) }
+                            if let Some(a) = ask.auto { hub.update(|s| if a { s.cfg.auto = true } else { s.by_hand() }); hub.save() }
                         } else if let Ok(i) = serde_json::from_slice::<Info>(&d.data) {
                             let name = name.clone();
                             // Une seule alerte par décharge : la fenêtre est souvent cachée pendant un appel.
@@ -157,13 +203,14 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                         if d.is_keyframe() { need_key = false }
                         if dec.as_ref().is_none_or(|(_, c)| *c != codec) {
                             drop(dec.take());
+                            queue.clear();
                             let v = Decoder::new(hub, codec, sw).or_else(|e| { eprintln!("décodeur matériel : {e}"); Decoder::new(hub, codec, true) })?;
                             { let mut s = hub.get(); s.stats.hw = v.hw; s.stats.codec = codec }
                             dec = Some((v, codec));
                             need_key = !d.is_keyframe();
                         }
                         // Une image abîmée vaut moins que la précédente gardée un instant.
-                        if !need_key { if let Some((v, _)) = &mut dec { v.push(hub, d.data.to_vec(), d.network_time) } }
+                        if !need_key { queue.push_back((pace.due(d.time.as_seconds(), Instant::now()), d.data.to_vec(), d.network_time)) }
                     }
                     _ => {}
                 },
@@ -178,16 +225,18 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
         }
         if since.elapsed() >= Duration::from_secs(1) {
             let t = since.elapsed().as_secs_f32();
-            { let mut s = hub.get(); s.stats.fps = frames as f32 / t; s.stats.kbps = bytes as f32 * 8.0 / 1000.0 / t }
+            { let mut s = hub.get(); s.stats.fps = frames as f32 / t; s.stats.kbps = bytes as f32 * 8.0 / 1000.0 / t; s.beat() }
             (frames, bytes, since) = (0, 0, Instant::now());
             hub.repaint();
             if let Some(e) = dec.as_ref().and_then(|(d, _)| d.error()) {
                 eprintln!("décodeur : {e}");
                 if dec.as_ref().is_some_and(|(d, _)| !d.hw) { hub.update(|s| s.error = format!("Décodage impossible : {e}")) }
                 (sw, dec, need_key) = (true, None, true);
+                queue.clear();
             }
         }
         let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(250));
+        let wait = queue.front().map_or(wait, |q| wait.min(q.0.saturating_duration_since(Instant::now())));
         let ev = if wait.is_zero() { rx.try_recv().map_err(|_| RecvTimeoutError::Timeout) } else { rx.recv_timeout(wait) };
         match ev {
             Ok(Ev::Packet(source, destination, b)) => {
@@ -211,5 +260,31 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
             }
             Err(_) => rtc.handle_input(Input::Timeout(Instant::now())).map_err(err)?,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Offre d'un iPhone : tout y est annoncé au niveau 3.1.
+    const IPHONE: &str = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=msid-semantic: WMS\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100 101\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=ice-options:trickle\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\na=setup:actpass\r\na=mid:0\r\na=sendonly\r\na=msid:- x\r\na=rtcp-mux\r\na=rtpmap:96 H264/90000\r\na=rtcp-fb:96 nack pli\r\na=rtcp-fb:96 transport-cc\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\na=rtpmap:97 rtx/90000\r\na=fmtp:97 apt=96\r\na=rtpmap:98 H264/90000\r\na=rtcp-fb:98 nack pli\r\na=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f\r\na=rtpmap:99 rtx/90000\r\na=fmtp:99 apt=98\r\na=rtpmap:100 VP8/90000\r\na=rtcp-fb:100 nack pli\r\na=rtpmap:101 rtx/90000\r\na=fmtp:101 apt=100\r\na=ssrc:1 cname:x\r\n";
+
+    #[test]
+    fn iphone_en_haute_qualite() {
+        str0m::crypto::from_feature_flags().install_process_default();
+        let mut rtc = RtcConfig::new().clear_codecs().enable_vp8(true);
+        for (pt, rtx, mode, profile) in H264 { rtc.codec_config().add_h264(pt.into(), Some(rtx.into()), mode, profile) }
+        let mut rtc = rtc.build(Instant::now());
+        let a = rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(IPHONE).unwrap()).unwrap().to_sdp_string();
+        let first = |high| tune(&a, 14000, high).lines().find_map(|l| Some(l.strip_prefix("m=video ")?.split(' ').nth(2)?.to_string())).unwrap();
+        assert_eq!(first(false), "96", "sans décodeur capable, le profil simple d'abord");
+        let a = tune(&a, 14000, true);
+        let m = a.lines().find(|l| l.starts_with("m=video")).unwrap();
+        assert_eq!(m.split(' ').nth(3), Some("98"), "le profil High passe en tête : {m}");
+        assert_eq!(m.split(' ').count(), 9, "aucun format perdu : {m}");
+        let f = a.lines().find(|l| l.starts_with("a=fmtp:98 ")).unwrap();
+        assert!(f.contains("profile-level-id=640c34") && f.contains("level-asymmetry-allowed=1") && f.contains("start-bitrate=8400"), "{f}");
+        assert!(!a.lines().any(|l| l.contains("apt=") && l.contains("google")), "{a}");
+        SdpOffer::from_sdp_string(&a).unwrap();
     }
 }
