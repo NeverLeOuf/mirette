@@ -36,6 +36,14 @@ pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8]
     let k = (dw as f32 / c.w as f32).min(dh as f32 / c.h as f32);
     let (tw, th) = ((((c.w as f32 * k).round() as u32).min(dw) & !1).max(2), ((c.h as f32 * k).round() as u32).clamp(1, dh));
     let (ox, oy) = (((dw - tw) / 2 & !1) as usize, ((dh - th) / 2) as usize);
+    // Même taille : rien à calculer.
+    if !mirror && (tw, th) == (c.w, c.h) && c.x % 2 == 0 {
+        for y in 0..th as usize {
+            let from = &src[(c.y as usize + y) * stride + c.x as usize * 2..][..tw as usize * 2];
+            dst[((y + oy) * dw as usize + ox) * 2..][..tw as usize * 2].copy_from_slice(from);
+        }
+        return
+    }
     // Positions horizontales calculées une fois : (colonne, poids sur 256).
     let xs: Vec<(usize, u32)> = (0..tw).map(|x| {
         let x = if mirror { tw - 1 - x } else { x };
@@ -62,16 +70,18 @@ pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8]
 }
 
 /// Lumière, contraste, couleurs et chaleur : une table par composante, rien si tout est à zéro.
-pub fn adjust(data: &mut [u8], k: Look) {
-    if k == Look::default() { return }
+/// `full` : l'image occupe 0 à 255 et doit être ramenée à l'échelle vidéo, sinon les noirs se bouchent et les blancs brûlent.
+pub fn adjust(data: &mut [u8], k: Look, full: bool) {
+    if k == Look::default() && !full { return }
+    let (bottom, height, chroma) = if full { (0.0, 255.0, 224.0 / 255.0) } else { (16.0, 219.0, 1.0) };
     let one = |v: f32| v.clamp(-1.0, 1.0);
     let (gamma, slope) = ((-one(k.light) * 0.9).exp2(), 1.0 + one(k.contrast) * 0.6);
     let sat = 1.0 + one(k.sat) * if k.sat > 0.0 { 0.8 } else { 1.0 };
     let y: [u8; 256] = std::array::from_fn(|i| {
-        let v = ((i as f32 - 16.0) / 219.0).clamp(0.0, 1.0).powf(gamma);
+        let v = ((i as f32 - bottom) / height).clamp(0.0, 1.0).powf(gamma);
         (16.5 + 219.0 * ((v - 0.5) * slope + 0.5).clamp(0.0, 1.0)) as u8
     });
-    let tint = |shift: f32| -> [u8; 256] { std::array::from_fn(|i| (128.5 + (i as f32 - 128.0) * sat + shift).clamp(16.0, 240.0) as u8) };
+    let tint = |shift: f32| -> [u8; 256] { std::array::from_fn(|i| (128.5 + (i as f32 - 128.0) * chroma * sat + shift).clamp(16.0, 240.0) as u8) };
     let (u, v) = (tint(-14.0 * one(k.warm)), tint(11.0 * one(k.warm)));
     for p in data.chunks_exact_mut(4) {
         p.copy_from_slice(&[y[p[0] as usize], u[p[1] as usize], y[p[2] as usize], v[p[3] as usize]]);
@@ -87,22 +97,6 @@ pub fn from_nv12(luma: &[u8], ls: usize, chroma: &[u8], cs: usize, w: usize, h: 
             o.copy_from_slice(&[l[0], c[0], l[1], c[1]]);
         }
     }
-}
-
-/// Aperçu pour la fenêtre : un pixel sur `step` dans chaque sens (`step` pair).
-pub fn to_rgb(data: &[u8], w: u32, h: u32, step: usize) -> ([usize; 2], Vec<egui::Color32>) {
-    let (ow, oh) = (w as usize / step, h as usize / step);
-    let mut out = Vec::with_capacity(ow * oh);
-    for y in 0..oh {
-        let row = &data[y * step * w as usize * 2..][..w as usize * 2];
-        for p in row.chunks_exact(step * 2).take(ow) {
-            // BT.709, plage limitée.
-            let (l, u, v) = (((p[0] as i32 + p[2] as i32) / 2 - 16) * 298, p[1] as i32 - 128, p[3] as i32 - 128);
-            let c = |x: i32| ((x + 128) >> 8).clamp(0, 255) as u8;
-            out.push(egui::Color32::from_rgb(c(l + 459 * v), c(l - 55 * u - 136 * v), c(l + 541 * u)));
-        }
-    }
-    ([ow, oh], out)
 }
 
 #[cfg(test)]
@@ -141,7 +135,10 @@ mod tests {
     #[test]
     fn rendu() {
         let src = [16u8, 90, 126, 200, 235, 128, 60, 128];
-        let run = |k: Look| { let mut d = src; adjust(&mut d, k); d };
+        let run = |k: Look| { let mut d = src; adjust(&mut d, k, false); d };
+        let mut f = [0u8, 0, 255, 255];
+        adjust(&mut f, Look::default(), true);
+        assert_eq!(f, [16, 16, 235, 240], "pleine échelle ramenée à l'échelle vidéo");
         assert_eq!(run(Look::default()), src);
         let g = run(Look { sat: -1.0, ..Default::default() });
         assert_eq!((g[1], g[3], g[0], g[4]), (128, 128, 16, 235), "noir et blanc");
