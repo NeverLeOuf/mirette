@@ -1,7 +1,9 @@
 //! Mirette : le téléphone devient la caméra du PC.
 mod cam_pw;
 mod cam_v4l;
+mod follow;
 mod hub;
+mod mic_pw;
 mod net;
 mod rtc;
 mod ui;
@@ -73,6 +75,8 @@ fn main() {
     web::start(hub.clone()).unwrap_or_else(|e| fail(e));
     cam_pw::start(hub.clone());
     cam_v4l::start(hub.clone());
+    mic_pw::start(hub.clone());
+    follow::start(hub.clone());
 
     let (tx, rx) = channel();
     let t = tx.clone();

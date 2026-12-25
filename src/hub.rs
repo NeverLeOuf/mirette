@@ -13,6 +13,28 @@ pub enum Framing {
     Fit,
 }
 
+/// Rendu de l'image, chaque réglage de -1 à 1, zéro pour l'image telle quelle.
+#[derive(Clone, Copy, PartialEq, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub light: f32,
+    pub contrast: f32,
+    pub sat: f32,
+    pub warm: f32,
+}
+
+/// Tout ce qui fait une prise de vue, à rappeler d'un geste.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub cam: String,
+    pub framing: Framing,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub mirror: bool,
+    pub auto: bool,
+    pub look: Look,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -26,16 +48,24 @@ pub struct Config {
     pub zoom: f32,
     pub pan: [f32; 2],
     pub cam: String,
+    /// Le cadre suit les visages.
+    pub auto: bool,
+    pub look: Look,
+    pub scenes: [Option<Scene>; 3],
+    pub mic: bool,
     /// Un téléphone s'est déjà connecté : le pare-feu et le certificat sont réglés.
     pub paired: bool,
     pub firewall_done: bool,
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), paired: false, firewall_done: false }
+        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), scenes: [None, None, None], mic: false, paired: false, firewall_done: false }
     }
 }
 impl Config {
+    pub fn scene(&self) -> Scene {
+        Scene { cam: self.cam.clone(), framing: self.framing, zoom: self.zoom, pan: self.pan, mirror: self.mirror, auto: self.auto, look: self.look }
+    }
     pub fn size(&self) -> (u32, u32) {
         (self.height * 16 / 9, self.height)
     }
@@ -56,6 +86,10 @@ pub struct Info {
     pub cams: Vec<Cam>,
     pub cam: String,
     pub torch: bool,
+    /// Sait figer la netteté, la lumière ou les couleurs.
+    pub lock: bool,
+    /// Raison pour laquelle le micro ne s'ouvre pas.
+    pub mic_error: String,
     /// min, max, pas
     pub zoom: Option<[f32; 3]>,
     pub ev: Option<[f32; 3]>,
@@ -72,8 +106,9 @@ pub struct Lens {
     pub zoom: Option<f32>,
     pub ev: f32,
     pub torch: bool,
+    pub lock: bool,
 }
-const LENS: Lens = Lens { zoom: None, ev: 0.0, torch: false };
+const LENS: Lens = Lens { zoom: None, ev: 0.0, torch: false, lock: false };
 
 #[derive(Clone, Copy, Default)]
 pub struct Stats {
@@ -109,6 +144,13 @@ pub struct State {
     pub apps: Vec<String>,
     pub v4l: V4l,
     pub v4l_users: u32,
+    /// Une application écoute le micro.
+    pub mic_live: bool,
+    pub follow: crate::follow::Follow,
+    /// Cadre réellement appliqué, qui diffère des réglages quand il suit un visage.
+    pub view: (f32, [f32; 2]),
+    /// Dernier recadrage et taille de l'image du téléphone.
+    pub cropped: Option<(crate::yuy2::Crop, (u32, u32))>,
     pub error: String,
 }
 
@@ -128,6 +170,7 @@ pub struct Hub {
     pub pw_tx: Mutex<Option<pipewire::channel::Sender<()>>>,
     pub egui: Mutex<Option<egui::Context>>,
     sent: Mutex<String>,
+    pub sound: Mutex<crate::mic_pw::Sound>,
 }
 
 pub fn dir() -> PathBuf {
@@ -171,13 +214,14 @@ impl Hub {
     }
     fn with(cfg: Config) -> Arc<Hub> {
         Arc::new(Hub {
-            st: Mutex::new(State { cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, error: String::new() }),
+            st: Mutex::new(State { cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, error: String::new() }),
             latest: Mutex::new(None),
             fresh: Condvar::new(),
             phone_tx: Mutex::new(None),
             pw_tx: Mutex::new(None),
             egui: Mutex::new(None),
             sent: Mutex::new(String::new()),
+            sound: Default::default(),
         })
     }
     pub fn get(&self) -> MutexGuard<'_, State> {
@@ -201,6 +245,24 @@ impl Hub {
         self.save();
     }
 
+    pub fn recall(&self, i: usize) {
+        let Some(n) = self.get().cfg.scenes[i].clone() else { return };
+        self.update(|s| {
+            // Un objectif d'un autre téléphone est ignoré.
+            if n.cam != s.cfg.cam && s.phone.as_ref().is_some_and(|p| p.cams.iter().any(|c| c.id == n.cam)) { s.cfg.cam = n.cam; s.lens = LENS }
+            (s.cfg.framing, s.cfg.zoom, s.cfg.pan, s.cfg.mirror, s.cfg.auto, s.cfg.look) = (n.framing, n.zoom.clamp(1.0, 5.0), n.pan, n.mirror, n.auto, n.look);
+        });
+        self.save();
+    }
+    pub fn keep(&self, i: usize) {
+        self.update(|s| {
+            let mut n = s.cfg.scene();
+            if n.cam.is_empty() { if let Some(p) = &s.phone { n.cam = p.cam.clone() } }
+            s.cfg.scenes[i] = Some(n);
+        });
+        self.save();
+    }
+
     /// Envoie au téléphone l'état complet voulu ; il s'y conforme.
     pub fn sync(&self, force: bool) {
         let msg = {
@@ -208,7 +270,8 @@ impl Hub {
             let (w, h) = s.cfg.size();
             let live = s.live_wanted();
             serde_json::json!({"t": "set", "live": live, "used": s.in_use(), "cam": s.cfg.cam, "w": w, "h": h, "fps": s.cfg.fps,
-                "zoom": s.lens.zoom, "ev": s.lens.ev, "torch": s.lens.torch})
+                "zoom": s.lens.zoom, "ev": s.lens.ev, "torch": s.lens.torch, "lock": s.lens.lock,
+                "mic": s.cfg.mic, "listen": s.mic_wanted()})
             .to_string()
         };
         let mut sent = self.sent.lock().unwrap();
@@ -261,6 +324,13 @@ impl State {
     /// Quelqu'un regarde-t-il ? Sinon la caméra du téléphone s'éteint.
     pub fn live_wanted(&self) -> bool {
         !self.paused && (self.seen.is_some_and(|t| t.elapsed() < Duration::from_millis(2500)) || self.linked.is_some_and(|t| t.elapsed() < Duration::from_secs(6)) || self.in_use())
+    }
+    pub fn mic_wanted(&self) -> bool {
+        self.cfg.mic && self.mic_live && !self.paused
+    }
+    /// Un geste sur le cadre reprend la main, sans saut, à partir de ce qui est à l'écran.
+    pub fn by_hand(&mut self) {
+        if std::mem::take(&mut self.cfg.auto) { (self.cfg.zoom, self.cfg.pan) = self.view }
     }
     pub fn in_use(&self) -> bool {
         self.pw_live || self.v4l_users > 0

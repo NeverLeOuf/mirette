@@ -1,5 +1,7 @@
 //! Recadrage et mise à l'échelle YUY2 par le processeur, quand la carte graphique ne s'en charge pas.
 
+use crate::hub::Look;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crop {
     pub x: u32,
@@ -56,6 +58,23 @@ pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8]
             let u = (x[0].0 & !1) * 2;
             q.copy_from_slice(&[luma(x[0]), a[u + 1], luma(x[1]), a[u + 3]]);
         }
+    }
+}
+
+/// Lumière, contraste, couleurs et chaleur : une table par composante, rien si tout est à zéro.
+pub fn adjust(data: &mut [u8], k: Look) {
+    if k == Look::default() { return }
+    let one = |v: f32| v.clamp(-1.0, 1.0);
+    let (gamma, slope) = ((-one(k.light) * 0.9).exp2(), 1.0 + one(k.contrast) * 0.6);
+    let sat = 1.0 + one(k.sat) * if k.sat > 0.0 { 0.8 } else { 1.0 };
+    let y: [u8; 256] = std::array::from_fn(|i| {
+        let v = ((i as f32 - 16.0) / 219.0).clamp(0.0, 1.0).powf(gamma);
+        (16.5 + 219.0 * ((v - 0.5) * slope + 0.5).clamp(0.0, 1.0)) as u8
+    });
+    let tint = |shift: f32| -> [u8; 256] { std::array::from_fn(|i| (128.5 + (i as f32 - 128.0) * sat + shift).clamp(16.0, 240.0) as u8) };
+    let (u, v) = (tint(-14.0 * one(k.warm)), tint(11.0 * one(k.warm)));
+    for p in data.chunks_exact_mut(4) {
+        p.copy_from_slice(&[y[p[0] as usize], u[p[1] as usize], y[p[2] as usize], v[p[3] as usize]]);
     }
 }
 
@@ -118,6 +137,18 @@ mod tests {
         assert_eq!(src, dst);
         scale(&src, 8, 2, Crop::full(8, 2), true, &mut dst, 8, 2);
         assert_eq!((dst[0], dst[14]), (src[14], src[0]));
+    }
+    #[test]
+    fn rendu() {
+        let src = [16u8, 90, 126, 200, 235, 128, 60, 128];
+        let run = |k: Look| { let mut d = src; adjust(&mut d, k); d };
+        assert_eq!(run(Look::default()), src);
+        let g = run(Look { sat: -1.0, ..Default::default() });
+        assert_eq!((g[1], g[3], g[0], g[4]), (128, 128, 16, 235), "noir et blanc");
+        let l = run(Look { light: 0.5, ..Default::default() });
+        assert!(l[2] > src[2] && l[0] == 16 && l[4] == 235, "éclaircit sans brûler");
+        let w = run(Look { warm: 1.0, ..Default::default() });
+        assert!(w[5] < 128 && w[7] > 128, "plus chaud : moins de bleu, plus de rouge");
     }
     #[test]
     fn bandes_noires() {
