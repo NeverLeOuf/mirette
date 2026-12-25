@@ -1,5 +1,5 @@
 //! Décodage : la carte graphique si possible, le processeur sinon. Rien n'est mis en attente.
-use crate::{hub::{Frame, Framing, Hub}, yuy2::{self, Crop}};
+use crate::{follow::View, hub::{Frame, Framing, Hub}, yuy2::{self, Crop}};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
 use gstreamer_video::{VideoCropMeta, prelude::*};
@@ -112,8 +112,17 @@ impl Drop for Decoder {
 
 fn crop(hub: &Hub, w: u32, h: u32) -> Crop {
     let (out, framing, _) = target(hub);
-    let s = hub.get();
-    Crop::new(w, h, out, framing == Framing::Fill, s.cfg.zoom, s.cfg.pan)
+    let fill = framing == Framing::Fill;
+    let mut s = hub.get();
+    let (mut zoom, mut pan) = (s.cfg.zoom, s.cfg.pan);
+    if s.cfg.auto {
+        let v = s.follow.step(View::from_pan((w, h), out, fill, zoom, pan), Instant::now());
+        (zoom, pan) = (v.zoom, v.pan((w, h), out, fill));
+    } else { s.follow = Default::default() }
+    let c = Crop::new(w, h, out, fill, zoom, pan);
+    s.view = (zoom, pan);
+    s.cropped = Some((c, (w, h)));
+    c
 }
 
 fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant)>>, sample: &gst::Sample, hw: bool) -> Option<()> {
@@ -138,6 +147,7 @@ fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant)>>, sample: &gst::S
         yuy2::scale(&data, w, h, crop(hub, w, h), mirror, &mut out, ow, oh);
         (data, w, h) = (out, ow, oh);
     }
+    yuy2::adjust(&mut data, hub.get().cfg.look);
     let pts = buf.pts().map(|p| p.nseconds());
     let mut p = pending.lock().unwrap();
     while let Some((t, at)) = p.pop_front() {

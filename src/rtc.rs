@@ -6,7 +6,7 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig, change::SdpOffer, channel::ChannelId, media::{KeyframeRequestKind, Mid}, net::{Protocol, Receive}};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig, change::SdpOffer, channel::ChannelId, media::{KeyframeRequestKind, MediaKind, Mid}, net::{Protocol, Receive}};
 
 pub enum Ev {
     Packet(SocketAddr, SocketAddr, Vec<u8>),
@@ -31,7 +31,7 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
     // Les adresses annoncées par le téléphone sont masquées (.local) : c'est lui qui nous joint.
     let sdp: String = sdp.lines().filter(|l| !l.starts_with("a=candidate")).map(|l| format!("{l}\r\n")).collect();
     let offer = SdpOffer::from_sdp_string(&sdp).map_err(|e| e.to_string())?;
-    let mut rtc = RtcConfig::new().clear_codecs().enable_h264(true).enable_vp9(true).enable_vp8(true)
+    let mut rtc = RtcConfig::new().clear_codecs().enable_opus(true, false).enable_h264(true).enable_vp9(true).enable_vp8(true)
         .set_reordering_size_video(256).set_stats_interval(Some(Duration::from_secs(1))).build(Instant::now());
 
     // L'offre est validée avant de couper la liaison existante.
@@ -84,6 +84,10 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
     Ok(answer)
 }
 
+fn warn(text: String) {
+    std::thread::spawn(move || std::process::Command::new("notify-send").args(["-a", "Mirette", "-i", "mirette", "Mirette", &text]).status());
+}
+
 /// Une image clé arrive en rafale : le tampon par défaut peut déborder.
 fn grow_buffer(s: &UdpSocket) {
     use std::os::fd::AsRawFd;
@@ -94,8 +98,10 @@ fn grow_buffer(s: &UdpSocket) {
 fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, UdpSocket)], name: String) -> Result<(), String> {
     let (mut chan, mut mid): (Option<ChannelId>, Option<Mid>) = (None, None);
     let mut dec: Option<(Decoder, &'static str)> = None;
+    let mut audio: Option<crate::mic_pw::Decoder> = None;
     let (mut sw, mut need_key, mut asked) = (false, true, Instant::now() - Duration::from_secs(9));
     let (mut frames, mut bytes, mut since) = (0u32, 0usize, Instant::now());
+    let mut low = false;
     let born = Instant::now();
     let mut connected = false;
     let err = |e: str0m::RtcError| e.to_string();
@@ -115,7 +121,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                         hub.save();
                     }
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => return Ok(()),
-                    Event::MediaAdded(m) => mid = Some(m.mid),
+                    Event::MediaAdded(m) => if m.kind == MediaKind::Video { mid = Some(m.mid) },
                     Event::ChannelOpen(id, _) => { chan = Some(id); hub.sync(true) }
                     Event::ChannelClose(_) => return Ok(()),
                     Event::ChannelData(d) => {
@@ -128,11 +134,22 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                             if let Some(t) = ask.torch { hub.update(|s| s.lens.torch = t) }
                         } else if let Ok(i) = serde_json::from_slice::<Info>(&d.data) {
                             let name = name.clone();
+                            // Une seule alerte par décharge : la fenêtre est souvent cachée pendant un appel.
+                            match i.battery {
+                                Some(b) if b <= 0.15 && !i.charging => if !std::mem::replace(&mut low, true) { warn(format!("{name} n'a plus que {:.0} % de batterie. Branche-le.", b * 100.0)) },
+                                Some(b) if b > 0.2 || i.charging => low = false,
+                                _ => {}
+                            }
                             hub.update(|s| s.phone = Some(Info { name, ..i }));
                         }
                     }
                     Event::PeerStats(p) => if let Some(r) = p.rtt { hub.get().stats.rtt_ms = r.as_secs_f32() * 1000.0 },
                     Event::MediaData(d) => {
+                        if d.params.spec().codec == str0m::format::Codec::Opus {
+                            if audio.is_none() { audio = crate::mic_pw::Decoder::new(hub).map_err(|e| eprintln!("micro : {e}")).ok() }
+                            if let Some(a) = &audio { a.push(d.data.to_vec()) }
+                            continue;
+                        }
                         let codec = match d.params.spec().codec { str0m::format::Codec::H264 => "H264", str0m::format::Codec::Vp9 => "VP9", str0m::format::Codec::Vp8 => "VP8", _ => continue };
                         frames += 1;
                         bytes += d.data.len();

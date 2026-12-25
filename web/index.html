@@ -83,7 +83,8 @@ const hash = new URLSearchParams(location.hash.slice(1)).get('k');
 if (hash) store.set('cle', hash);
 const key = hash || store.get('cle') || '';
 
-let want = { live: true, cam: '', w: 1920, h: 1080, fps: 30, zoom: null, ev: 0, torch: false };
+let want = { live: true, cam: '', w: 1920, h: 1080, fps: 30, zoom: null, ev: 0, torch: false, lock: false, mic: false, listen: false };
+let micSender, micTrack, micBusy = false, micAsked = false, micErr = '';
 let pc, chan, sender, stream, track, open = '', cams = [], lock, battery, started = false, retry = 0, timer, lastErr = '', encodeMs = 0;
 
 const name = () => {
@@ -101,10 +102,24 @@ function screen(title, text, button) {
 }
 function state(text, live) { $('etat').lastElementChild.textContent = text; $('etat').className = live || ''; }
 
+/* Figer netteté, lumière et couleurs : chaque navigateur n'offre qu'une partie de ces réglages. */
+const LOCKS = [['focusMode', 'focusDistance'], ['exposureMode', 'exposureTime'], ['whiteBalanceMode', 'colorTemperature']];
+const hold = (c, k) => c[k]?.includes('continuous') && ['none', 'manual'].find(m => c[k].includes(m));
+async function freeze(on) {
+  const c = track.getCapabilities?.() || {}, s = track.getSettings?.() || {};
+  for (const [k, value] of LOCKS) {
+    const mode = hold(c, k);
+    if (!mode) continue;
+    const set = { [k]: on ? mode : 'continuous' };
+    if (on && mode === 'manual' && s[value] != null) set[value] = s[value]; // garder la valeur du moment
+    await track.applyConstraints({ advanced: [set] }).catch(() => {});
+  }
+}
+
 function say() {
   if (!chan || chan.readyState !== 'open') return;
   const c = track?.getCapabilities?.() || {}, r = x => x && x.max > x.min ? [x.min, x.max, x.step || 0.1] : null;
-  chan.send(JSON.stringify({ cams, cam: open, torch: !!c.torch, zoom: r(c.zoom), ev: r(c.exposureCompensation),
+  chan.send(JSON.stringify({ cams, cam: open, torch: !!c.torch, lock: LOCKS.some(([k]) => hold(c, k)), mic_error: micErr, zoom: r(c.zoom), ev: r(c.exposureCompensation),
     battery: battery?.level ?? null, charging: !!battery?.charging, encode_ms: encodeMs, hidden: document.hidden, error: lastErr }));
 }
 
@@ -158,6 +173,7 @@ async function apply() {
         if (c.exposureCompensation && applied.ev !== want.ev && (want.ev || applied.ev)) { a.exposureCompensation = applied.ev = want.ev; a.exposureMode = 'continuous'; }
         if (c.torch && !!applied.torch !== want.torch) a.torch = applied.torch = want.torch;
         for (const [k, v] of Object.entries(a)) if (k !== 'exposureMode') await track.applyConstraints({ advanced: [{ [k]: v }] }).catch(() => {});
+        if (!!applied.lock !== !!want.lock) await freeze(applied.lock = !!want.lock);
         $('lampe').hidden = !c.torch;
         $('lampe').setAttribute('aria-pressed', !!want.torch);
       }
@@ -168,6 +184,27 @@ async function apply() {
     if (e.name === 'NotAllowedError') { started = false; pc?.close(); screen('La caméra est bloquée', "Autorise la caméra pour cette page dans les réglages du navigateur, puis réessaie.", 'Réessayer'); }
     else setTimeout(apply, 2000);
   } finally { busy = false; }
+  show(); say();
+}
+
+/* Micro : l'autorisation est demandée quand on l'active sur le PC, puis il ne s'ouvre que si une application écoute. */
+async function mic() {
+  if (micBusy || !started) return;
+  micBusy = true;
+  try {
+    if (!want.mic) { micAsked = false; micErr = ''; }
+    const need = want.mic && want.listen;
+    if (!need && micTrack) { const t = micTrack; micTrack = null; await micSender?.replaceTrack(null); t.stop(); }
+    if (want.mic && !micErr && (!micAsked || (need && !micTrack))) {
+      micAsked = true;
+      const s = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+      const t = s.getAudioTracks()[0];
+      if (want.mic && want.listen) { micTrack = t; t.onended = () => { if (micTrack === t) { micTrack = null; mic(); } }; await micSender?.replaceTrack(t); }
+      else t.stop();
+    }
+  } catch (e) { micErr = e.name === 'NotAllowedError' ? 'Le micro est refusé sur le téléphone.' : 'Micro : ' + e.message; }
+  finally { micBusy = false; }
+  if ((want.mic && want.listen && !micErr) !== !!micTrack) setTimeout(mic, 0);
   show(); say();
 }
 
@@ -186,7 +223,7 @@ function show() {
   if (!started) return;
   const up = chan?.readyState === 'open';
   if (up) { $('accueil').hidden = true; $('vue').hidden = $('haut').hidden = $('bas').hidden = $('sens').hidden = false; }
-  if (!up) state('Connexion…'); else if (lastErr) state(lastErr); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
+  if (!up) state('Connexion…'); else if (lastErr) state(lastErr); else if (micTrack) state(want.used ? 'En direct avec le micro' : 'Micro écouté', 'direct'); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
 }
 
 /* Liaison --------------------------------------------------------------- */
@@ -199,10 +236,11 @@ async function connect() {
     chan = me.createDataChannel('mirette');
     chan.onopen = () => { retry = 0; show(); say(); };
     chan.onclose = lost;
-    chan.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'set') { want = m; apply(); } else if (m.t === 'bye') lost(); };
+    chan.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'set') { want = m; apply(); mic(); } else if (m.t === 'bye') lost(); };
     me.onconnectionstatechange = () => { if (/failed|closed/.test(me.connectionState)) lost(); };
     const tr = me.addTransceiver(track || 'video', { direction: 'sendonly', sendEncodings: [{ maxBitrate: 8e6 }] });
     sender = tr.sender;
+    micSender = me.addTransceiver(micTrack || 'audio', { direction: 'sendonly' }).sender;
     // H.264 d'abord : c'est ce que la puce du téléphone encode sans chauffer.
     const all = RTCRtpSender.getCapabilities?.('video')?.codecs;
     if (all && tr.setCodecPreferences) {
@@ -215,7 +253,7 @@ async function connect() {
     if (r.status === 403) { started = false; close(); screen('Scanne le code du PC', await r.text()); return; }
     if (!r.ok) throw Error(await r.text());
     // Chrome démarre à 300 kbit/s : sur un réseau local, autant partir net.
-    const sdp = (await r.text()).replace(/^(a=fmtp:\d+ .*)$/gm, l => /apt=/.test(l) ? l : l + ';x-google-start-bitrate=6000');
+    const sdp = (await r.text()).replace(/^(a=fmtp:\d+ .*)$/gm, l => /apt=|minptime/.test(l) ? l : l + ';x-google-start-bitrate=6000');
     await me.setRemoteDescription({ type: 'answer', sdp });
     await rate();
     setTimeout(() => { if (pc === me && me.connectionState !== 'connected') lost(); }, 9000);

@@ -8,21 +8,28 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Décodage GStreamer sur la carte graphique (`vah264dec` → `vapostproc` → NV12), repli processeur. NV12 → YUY2 dans `src/yuy2.rs` : le pilote AMD refuse YUY2 en sortie de `vapostproc`.
 - Caméra virtuelle PipeWire (`src/cam_pw.rs`). Sortie v4l2loopback facultative (`src/cam_v4l.rs`) pour les apps Chromium, où la caméra PipeWire est coupée par défaut.
 - La caméra du téléphone se ferme quand personne ne regarde. `Hub::live_wanted()` décide ; elle reste ouverte 6 s après la connexion pour que le débit se stabilise.
+- « Suivre » (`src/follow.rs`) : visages cherchés 4 fois par seconde par rustface (modèle `assets/visages.bin`), sur l'image déjà recadrée puis ramenée aux coordonnées du téléphone. Tout geste sur le cadre reprend la main (`State::by_hand`).
+- Rendu (`yuy2::adjust`) : une table par composante, sur l'image finale, donc identique avec ou sans carte graphique.
+- Micro (`src/mic_pw.rs`) : coupé par défaut. Le téléphone ne l'ouvre que si une application écoute, et jamais en pause.
+- Une scène garde objectif, cadre, miroir, suivi et rendu. Trois scènes, touches 1 à 3.
+- Pas de flou d'arrière-plan : il faudrait un réseau de neurones lourd, et les applications d'appel le font déjà.
 - Le PC envoie l'état voulu complet par le canal de données ; le téléphone l'applique.
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 6 tests, dont `carte_graphique` qui demande un GPU VA-API (échec attendu dans le cloud).
+- `cargo test --release` : 11 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
 ## Mesuré, téléphone simulé sur le même PC
 1080p : 17 ms en médiane, environ 5 % d'un cœur, 88 Mo. Ne compte ni le capteur du téléphone ni le Wi-Fi.
+Dans le cloud, sans carte graphique : 2,1 ms par recherche de visages, 1,1 ms par image pour le rendu en 1080p.
+Essai de bout en bout dans le cloud : Chromium doit ouvrir `https://127.0.0.1:7443`, et WirePlumber 0.4 se lance en deux (`-c main.conf`, `-c policy.conf`).
 
 ## Reste à faire
 1. Mesurer si les 6 s d'ouverture suppriment le retard du premier démarrage (jusqu'à 860 ms avant). Code écrit, effet non mesuré.
 2. Mesurer la reconnexion après le message « bye ».
 3. `install.sh` (entrée de menu, icône, `--remove`) et `README.md` avec les limites réelles.
-4. Sur le PC de l'utilisateur seulement : vrai iPhone et Android, Firefox, Discord, v4l2loopback, bouton du pare-feu, icône de la barre système, 60 i/s, USB.
+4. Sur le PC de l'utilisateur seulement : vrai iPhone et Android, Firefox, Discord, v4l2loopback, micro, « Figées » (netteté et lumière), alerte de batterie, suivi avec le recadrage de la carte graphique, bouton du pare-feu, icône de la barre système, 60 i/s, USB.
 
 Risque ouvert : iOS pourrait refuser la caméra avec un certificat seulement accepté à la main.
