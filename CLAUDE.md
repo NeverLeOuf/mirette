@@ -9,6 +9,7 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Caméra virtuelle PipeWire (`src/cam_pw.rs`). Sortie v4l2loopback facultative (`src/cam_v4l.rs`) pour les apps Chromium, où la caméra PipeWire est coupée par défaut.
 - La caméra du téléphone se ferme quand personne ne regarde. `Hub::live_wanted()` décide ; elle reste ouverte 6 s après la connexion pour que le débit se stabilise.
 - Réponse WebRTC (`tune` dans `src/rtc.rs`) : H.264 annoncé au niveau 5.2 et profil High en tête. Les réglages par défaut de str0m (niveau 3.1, pas de profil 640c) brident l'iPhone. Sans décodeur capable (`video::high_ready`), le profil simple passe devant : OpenH264 garde une image en réserve en High.
+- Rotation : le téléphone envoie l'image telle que le capteur la voit, avec un angle (extension `video-orientation`). Le PC la redresse (`yuy2::turn`), par le processeur : le cadre est d'abord découpé par la carte graphique. Refuser l'extension pour que le téléphone tourne l'image lui-même n'est pas sûr : dans notre essai, Chromium n'envoyait alors plus rien. Attention, str0m nomme l'angle de l'image reçue, pas celui qui la redresse.
 - Débit visé : `Config::kbps`, 11 Mbit/s en 1080p30. Mesuré à 14 : 7 ms de retard en plus et une cadence irrégulière. La 4K ne sert qu'à filmer ; la sortie reste en 1080p.
 - Cadence (`src/pace.rs`) : chaque image est retenue quelques millisecondes (8 en moyenne au plus), selon l'irrégularité mesurée du réseau.
 - Écran du téléphone : Safari n'accorde `wakeLock` que juste après un toucher. La page le redemande à chaque geste et affiche un bouton jaune tant qu'elle ne l'a pas ; le PC l'affiche aussi (`Info::doze`). La vidéo cachée à la NoSleep.js ne marche pas avec WebRTC.
@@ -23,7 +24,7 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 17 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo test --release` : 20 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
