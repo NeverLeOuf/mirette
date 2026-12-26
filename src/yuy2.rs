@@ -28,6 +28,60 @@ impl Crop {
     }
 }
 
+/// Sens dans lequel tourner l'image du capteur pour la remettre droite.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Turn { #[default] None, Right, Half, Left }
+impl Turn {
+    /// L'image change-t-elle de format, de couchée à debout ?
+    pub fn side(self) -> bool { matches!(self, Turn::Right | Turn::Left) }
+    /// Taille une fois l'image droite.
+    pub fn size(self, (w, h): (u32, u32)) -> (u32, u32) { if self.side() { (h, w) } else { (w, h) } }
+    /// Ramène une zone de l'image droite dans l'image du capteur, de taille `w`×`h`.
+    pub fn back(self, c: Crop, (w, h): (u32, u32)) -> Crop {
+        let c = match self {
+            Turn::None => c,
+            Turn::Right => Crop { x: c.y, y: h - c.x - c.w, w: c.h, h: c.w },
+            Turn::Half => Crop { x: w - c.x - c.w, y: h - c.y - c.h, ..c },
+            Turn::Left => Crop { x: w - c.y - c.h, y: c.x, w: c.h, h: c.w },
+        };
+        Crop { x: c.x & !1, y: c.y & !1, ..c }
+    }
+}
+
+/// Redresse une image, puis la retourne en miroir si besoin.
+pub fn turn(src: &[u8], w: u32, h: u32, t: Turn, mirror: bool) -> (Vec<u8>, u32, u32) {
+    let (dw, dh) = t.size((w, h));
+    let dw = dw & !1;
+    let (stride, line) = (w as usize * 2, dw as usize * 2);
+    let mut out = vec![0u8; line * dh as usize];
+    // Position dans le capteur du point (0, 0) de l'image droite, et pas pour avancer d'une colonne ou d'une ligne.
+    let (w, h) = (w as isize, h as isize);
+    let (mut x0, mut y0, mut dx, dy) = match t {
+        Turn::None => (0, 0, (1, 0), (0, 1)),
+        Turn::Right => (0, h - 1, (0, -1), (1, 0)),
+        Turn::Half => (w - 1, h - 1, (-1, 0), (0, -1)),
+        Turn::Left => (w - 1, 0, (0, 1), (-1, 0)),
+    };
+    if mirror { (x0, y0) = (x0 + dx.0 * (dw as isize - 1), y0 + dx.1 * (dw as isize - 1)); dx = (-dx.0, -dx.1) }
+    // Par bandes de colonnes : une image tournée d'un quart se lit en travers de la mémoire.
+    const BAND: usize = 32;
+    for band in (0..dw as usize).step_by(BAND) {
+        for (y, row) in out.chunks_exact_mut(line).enumerate() {
+            let (mut x, mut yy) = (x0 + dx.0 * band as isize + dy.0 * y as isize, y0 + dx.1 * band as isize + dy.1 * y as isize);
+            let end = (band + BAND).min(dw as usize) * 2;
+            for q in row[band * 2..end].chunks_exact_mut(4) {
+                let a = yy as usize * stride + x as usize * 2;
+                let b = (yy + dx.1) as usize * stride + (x + dx.0) as usize * 2;
+                let c = yy as usize * stride + (x as usize & !1) * 2;
+                q.copy_from_slice(&[src[a], src[c + 1], src[b], src[c + 3]]);
+                x += dx.0 * 2;
+                yy += dx.1 * 2;
+            }
+        }
+    }
+    (out, dw, dh)
+}
+
 /// Bilinéaire sur la luminance, au plus proche sur la couleur. Garde les proportions, bandes noires autour.
 pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8], dw: u32, dh: u32) {
     for p in dst.chunks_exact_mut(4) { p.copy_from_slice(&[16, 128, 16, 128]) }
@@ -146,6 +200,31 @@ mod tests {
         assert!(l[2] > src[2] && l[0] == 16 && l[4] == 235, "éclaircit sans brûler");
         let w = run(Look { warm: 1.0, ..Default::default() });
         assert!(w[5] < 128 && w[7] > 128, "plus chaud : moins de bleu, plus de rouge");
+    }
+    #[test]
+    fn redresse() {
+        // Quatre coins reconnaissables, dans une image de 4×2 : a b / c d.
+        let (a, b, c, d) = (10u8, 20, 30, 40);
+        let src: Vec<u8> = [a, a, b, b, c, c, d, d].iter().flat_map(|l| [*l, 128]).collect();
+        let coins = |t, m| { let (o, w, h) = turn(&src, 4, 2, t, m); let at = |x: u32, y: u32| o[((y * w + x) * 2) as usize]; ((w, h), [at(0, 0), at(w - 1, 0), at(0, h - 1), at(w - 1, h - 1)]) };
+        assert_eq!(coins(Turn::None, false), ((4, 2), [a, b, c, d]));
+        assert_eq!(coins(Turn::Right, false), ((2, 4), [c, a, d, b]));
+        assert_eq!(coins(Turn::Half, false), ((4, 2), [d, c, b, a]));
+        assert_eq!(coins(Turn::Left, false), ((2, 4), [b, d, a, c]));
+        assert_eq!(coins(Turn::Right, true), ((2, 4), [a, c, b, d]));
+        assert_eq!(coins(Turn::Half, true), ((4, 2), [c, d, a, b]));
+    }
+    #[test]
+    fn zone_du_capteur() {
+        let s = (1920, 1080);
+        for t in [Turn::None, Turn::Right, Turn::Half, Turn::Left] {
+            let (w, h) = t.size(s);
+            // Le coin en haut à gauche de l'image droite.
+            let c = t.back(Crop { x: 0, y: 0, w: w / 2, h: h / 4 }, s);
+            let want = match t { Turn::None => (0, 0), Turn::Right => (0, 540), Turn::Half => (960, 810), Turn::Left => (1440, 0) };
+            assert_eq!((c.x, c.y), want, "{t:?}");
+            assert!(c.x + c.w <= s.0 && c.y + c.h <= s.1);
+        }
     }
     #[test]
     fn bandes_noires() {

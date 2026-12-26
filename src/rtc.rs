@@ -1,5 +1,5 @@
 //! Liaison WebRTC avec le téléphone : une seule à la fois, la dernière gagne.
-use crate::{hub::{Hub, Info}, net, pace::Pace, video::Decoder};
+use crate::{hub::{Hub, Info}, net, pace::Pace, video::Decoder, yuy2::Turn};
 use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr, UdpSocket},
@@ -136,15 +136,17 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
     let mut low = false;
     // Images reçues qui attendent leur tour.
     let mut pace = Pace::default();
-    let mut queue: VecDeque<(Instant, Vec<u8>, Instant)> = VecDeque::new();
+    let mut queue: VecDeque<(Instant, Vec<u8>, Instant, Turn)> = VecDeque::new();
+    // Le téléphone envoie l'image telle que son capteur la voit, avec l'angle qui la remet droite.
+    let mut turn = Turn::None;
     let born = Instant::now();
     let mut connected = false;
     let err = |e: str0m::RtcError| e.to_string();
     loop {
         if !connected && born.elapsed() > Duration::from_secs(20) { return Err("le téléphone n'a pas pu joindre le PC en UDP (pare-feu ?)".into()) }
         while queue.front().is_some_and(|q| q.0 <= Instant::now()) {
-            let (_, data, at) = queue.pop_front().unwrap();
-            if let Some((v, _)) = &mut dec { v.push(hub, data, at) }
+            let (_, data, at, turn) = queue.pop_front().unwrap();
+            if let Some((v, _)) = &mut dec { v.push(hub, data, at, turn) }
         }
         // Tout ce que la liaison veut émettre, puis l'heure du prochain réveil.
         let deadline = loop {
@@ -197,6 +199,9 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                             continue;
                         }
                         let codec = match d.params.spec().codec { str0m::format::Codec::H264 => "H264", str0m::format::Codec::Vp9 => "VP9", str0m::format::Codec::Vp8 => "VP8", _ => continue };
+                        use str0m::rtp::VideoOrientation::*;
+                        // Sans indication, le sens n'a pas changé. str0m donne l'angle de l'image reçue, pas celui qui la redresse.
+                        if let Some(o) = d.ext_vals.video_orientation { turn = match o { Deg0 => Turn::None, Deg270 => Turn::Right, Deg180 => Turn::Half, Deg90 => Turn::Left } }
                         frames += 1;
                         bytes += d.data.len();
                         if !d.contiguous { need_key = true }
@@ -210,7 +215,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                             need_key = !d.is_keyframe();
                         }
                         // Une image abîmée vaut moins que la précédente gardée un instant.
-                        if !need_key { queue.push_back((pace.due(d.time.as_seconds(), Instant::now()), d.data.to_vec(), d.network_time)) }
+                        if !need_key { queue.push_back((pace.due(d.time.as_seconds(), Instant::now()), d.data.to_vec(), d.network_time, turn)) }
                     }
                     _ => {}
                 },
