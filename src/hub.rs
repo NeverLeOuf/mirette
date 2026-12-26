@@ -1,4 +1,5 @@
 //! État partagé entre le téléphone, les sorties caméra et la fenêtre.
+use crate::fond::Back;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -33,6 +34,11 @@ pub struct Scene {
     pub mirror: bool,
     pub auto: bool,
     pub look: Look,
+    // Absents des scènes enregistrées par les versions précédentes.
+    #[serde(default)]
+    pub back: Back,
+    #[serde(default)]
+    pub glow: f32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -51,20 +57,25 @@ pub struct Config {
     /// Le cadre suit les visages.
     pub auto: bool,
     pub look: Look,
+    /// Arrière-plan, et lumière ajoutée sur la personne (0 à 1).
+    pub back: Back,
+    pub glow: f32,
     pub scenes: [Option<Scene>; 3],
     pub mic: bool,
+    /// Retire les bruits de fond du micro.
+    pub quiet: bool,
     /// Un téléphone s'est déjà connecté : le pare-feu et le certificat sont réglés.
     pub paired: bool,
     pub firewall_done: bool,
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), scenes: [None, None, None], mic: false, paired: false, firewall_done: false }
+        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), back: Back::None, glow: 0.0, scenes: [None, None, None], mic: false, quiet: false, paired: false, firewall_done: false }
     }
 }
 impl Config {
     pub fn scene(&self) -> Scene {
-        Scene { cam: self.cam.clone(), framing: self.framing, zoom: self.zoom, pan: self.pan, mirror: self.mirror, auto: self.auto, look: self.look }
+        Scene { cam: self.cam.clone(), framing: self.framing, zoom: self.zoom, pan: self.pan, mirror: self.mirror, auto: self.auto, look: self.look, back: self.back, glow: self.glow }
     }
     /// Taille envoyée aux applications. Filmer en 4K sert au recadrage : aucune application d'appel n'en veut.
     pub fn size(&self) -> (u32, u32) {
@@ -189,6 +200,8 @@ pub struct Hub {
     pub egui: Mutex<Option<egui::Context>>,
     sent: Mutex<String>,
     pub sound: Mutex<crate::mic_pw::Sound>,
+    /// Image d'arrière-plan choisie.
+    pub picture: Mutex<Option<Arc<image::RgbImage>>>,
 }
 
 pub fn dir() -> PathBuf {
@@ -240,6 +253,7 @@ impl Hub {
             egui: Mutex::new(None),
             sent: Mutex::new(String::new()),
             sound: Default::default(),
+            picture: Default::default(),
         })
     }
     pub fn get(&self) -> MutexGuard<'_, State> {
@@ -268,7 +282,7 @@ impl Hub {
         self.update(|s| {
             // Un objectif d'un autre téléphone est ignoré.
             if n.cam != s.cfg.cam && s.phone.as_ref().is_some_and(|p| p.cams.iter().any(|c| c.id == n.cam)) { s.cfg.cam = n.cam; s.lens = LENS }
-            (s.cfg.framing, s.cfg.zoom, s.cfg.pan, s.cfg.mirror, s.cfg.auto, s.cfg.look) = (n.framing, n.zoom.clamp(1.0, 5.0), n.pan, n.mirror, n.auto, n.look);
+            (s.cfg.framing, s.cfg.zoom, s.cfg.pan, s.cfg.mirror, s.cfg.auto, s.cfg.look, s.cfg.back, s.cfg.glow) = (n.framing, n.zoom.clamp(1.0, 5.0), n.pan, n.mirror, n.auto, n.look, n.back, n.glow);
         });
         self.save();
     }

@@ -38,7 +38,8 @@ impl Decoder {
             c => return Err(format!("format vidéo inconnu : {c}")),
         };
         let hw = !force_sw && has(va) && has("vapostproc");
-        let tail = "appsink name=out sync=false max-buffers=1 drop=true";
+        // La mise en forme a son propre fil : si elle est trop lente, une image saute au lieu de retarder les suivantes.
+        let tail = "queue leaky=downstream max-size-buffers=1 max-size-bytes=0 max-size-time=0 ! appsink name=out sync=false max-buffers=1 drop=true";
         let head = format!("appsrc name=in is-live=true format=time caps={caps} ! {parse}");
         let desc = if hw {
             format!("{head} ! {va} name=dec ! vapostproc name=post ! capsfilter name=size ! {tail}")
@@ -66,10 +67,10 @@ impl Decoder {
                 gst::PadProbeReturn::Ok
             });
         }
-        let (h, p) = (hub.clone(), pending.clone());
+        let (h, p, mut fond) = (hub.clone(), pending.clone(), crate::fond::Fond::default());
         sink.set_callbacks(AppSinkCallbacks::builder().new_sample(move |s| {
             let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-            deliver(&h, &p, &sample, hw).ok_or(gst::FlowError::Error)?;
+            deliver(&h, &p, &sample, hw, &mut fond).ok_or(gst::FlowError::Error)?;
             Ok(gst::FlowSuccess::Ok)
         }).build());
 
@@ -134,7 +135,7 @@ fn crop(hub: &Hub, w: u32, h: u32) -> Crop {
     c
 }
 
-fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant)>>, sample: &gst::Sample, hw: bool) -> Option<()> {
+fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant)>>, sample: &gst::Sample, hw: bool, fond: &mut crate::fond::Fond) -> Option<()> {
     let buf = sample.buffer()?;
     let info = gstreamer_video::VideoInfo::from_caps(sample.caps()?).ok()?;
     let frame = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buf, &info).ok()?;
@@ -158,7 +159,10 @@ fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant)>>, sample: &gst::S
     }
     // Certains téléphones filment en « pleine échelle » ; les applications attendent l'échelle vidéo.
     let full = info.colorimetry().range() == gstreamer_video::VideoColorRange::Range0_255;
-    yuy2::adjust(&mut data, hub.get().cfg.look, full);
+    if full { yuy2::adjust(&mut data, Default::default(), true) }
+    fond.apply(hub, &mut data, w as usize, h as usize);
+    let look = hub.get().cfg.look;
+    yuy2::adjust(&mut data, look, false);
     let pts = buf.pts().map(|p| p.nseconds());
     let mut p = pending.lock().unwrap();
     while let Some((t, at)) = p.pop_front() {

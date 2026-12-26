@@ -17,13 +17,16 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - « Suivre » (`src/follow.rs`) : visages cherchés 4 fois par seconde par rustface (modèle `assets/visages.bin`), sur l'image déjà recadrée puis ramenée aux coordonnées du téléphone. Tout geste sur le cadre reprend la main (`State::by_hand`).
 - Rendu (`yuy2::adjust`) : une table par composante, sur l'image finale, donc identique avec ou sans carte graphique.
 - Micro (`src/mic_pw.rs`) : coupé par défaut. Le téléphone ne l'ouvre que si une application écoute, et jamais en pause.
-- Une scène garde objectif, cadre, miroir, suivi et rendu. Trois scènes, touches 1 à 3.
-- Pas de flou d'arrière-plan : il faudrait un réseau de neurones lourd, et les applications d'appel le font déjà.
+- Arrière-plan (`src/fond.rs`) : silhouette de 256×144 par le modèle MediaPipe (`assets/silhouette.onnx`, Apache 2.0) et `tract`, en Rust pur. Tant que la silhouette manque, toute l'image est floutée : ne jamais laisser voir la pièce. La « Lampe douce » se sert de la même silhouette.
+- La mise en forme de l'image tourne derrière une file `leaky` d'une image (`src/video.rs`) : sans elle, un effet trop lent accumulait jusqu'à 465 ms de retard.
+- « Sans bruit » (`Voice` dans `src/mic_pw.rs`) : RNNoise par `nnnoiseless`, coupé par défaut.
+- `tract` est compilé en `opt-level = "s"` sauf `tract-linalg` : 6 Mo de moins, même vitesse.
+- Une scène garde objectif, cadre, miroir, suivi, arrière-plan et rendu. Trois scènes, touches 1 à 3.
 - Le PC envoie l'état voulu complet par le canal de données ; le téléphone l'applique.
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 17 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo test --release` : 21 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
@@ -40,12 +43,13 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 1080p : 17 ms en médiane, environ 5 % d'un cœur, 88 Mo. Ne compte ni le capteur du téléphone ni le Wi-Fi.
 Dans le cloud, liaison coupée sans prévenir : image revenue en 2 s. Wi-Fi imité (0 à 20 ms d'à-coups) : 95 % des images à moins de 36 ms d'écart, contre 46 sans la cadence ; le PC ajoute environ 14 ms, contre 9.
 Dans le cloud, sans carte graphique : 2,1 ms par recherche de visages, 1,1 ms par image pour le rendu en 1080p.
+Arrière-plan en 1080p sur 4 cœurs du cloud : 14,5 ms par image pour le flou, 11 pour une image, 10 pour la lampe seule ; rien quand tout est éteint. De bout en bout sur cette machine chargée : 39 ms de retard contre 17.
 Essai de bout en bout dans le cloud : Chromium doit ouvrir `https://127.0.0.1:7443`, et WirePlumber 0.4 se lance en deux (`-c main.conf`, `-c policy.conf`).
 
 ## Reste à faire
 1. Mesurer si les 6 s d'ouverture suppriment le retard du premier démarrage (jusqu'à 860 ms avant). Code écrit, effet non mesuré.
 2. Sur l'iPhone de Charles : niveau 5.2, verrou d'écran, 4K. Tout cela n'a été essayé qu'avec Chromium et un Safari imité.
 3. `install.sh` (entrée de menu, icône, `--remove`) et `README.md` avec les limites réelles.
-4. Sur le PC de l'utilisateur seulement : vrai iPhone et Android, Firefox, Discord, v4l2loopback, micro, « Figées » (netteté et lumière), alerte de batterie, suivi avec le recadrage de la carte graphique, bouton du pare-feu, icône de la barre système, 60 i/s, USB.
+4. Sur le PC de l'utilisateur seulement : vrai iPhone et Android, Firefox, Discord, v4l2loopback, micro, « Figées » (netteté et lumière), alerte de batterie, suivi avec le recadrage de la carte graphique, choix d'une image d'arrière-plan, bouton du pare-feu, icône de la barre système, 60 i/s, USB.
 
 Risque ouvert : iOS pourrait refuser la caméra avec un certificat seulement accepté à la main.
