@@ -31,16 +31,39 @@ impl Sound {
     pub fn clear(&mut self) { *self = Self::default() }
 }
 
+/// Suppression du bruit par RNNoise, par tranches de 10 ms.
+#[derive(Default)]
+struct Voice { net: Option<Box<nnnoiseless::DenoiseState<'static>>>, wait: Vec<f32> }
+impl Voice {
+    fn clean(&mut self, s: impl Iterator<Item = f32>) -> Vec<f32> {
+        const N: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+        let net = self.net.get_or_insert_with(nnnoiseless::DenoiseState::new);
+        // RNNoise attend l'échelle des échantillons 16 bits.
+        self.wait.extend(s.map(|v| v * 32768.0));
+        let mut out = vec![];
+        while self.wait.len() >= N {
+            let mut o = [0f32; N];
+            net.process_frame(&mut o, &self.wait[..N]);
+            self.wait.drain(..N);
+            out.extend(o.map(|v| (v / 32768.0).clamp(-1.0, 1.0)));
+        }
+        out
+    }
+}
+
 pub struct Decoder { pipe: gst::Pipeline, src: AppSrc }
 impl Decoder {
     pub fn new(hub: &Arc<Hub>) -> Result<Decoder, String> {
         let pipe = gst::parse::launch("appsrc name=in is-live=true format=time do-timestamp=true caps=audio/x-opus,channel-mapping-family=0,channels=1,rate=48000 ! opusdec ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=48000,channels=1,layout=interleaved ! appsink name=out sync=false").map_err(|e| e.to_string())?.downcast::<gst::Pipeline>().unwrap();
         let src = pipe.by_name("in").unwrap().downcast::<AppSrc>().unwrap();
         let h = hub.clone();
+        let mut voice = Voice::default();
         pipe.by_name("out").unwrap().downcast::<AppSink>().unwrap().set_callbacks(AppSinkCallbacks::builder().new_sample(move |s| {
             let s = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
             if let Some(m) = s.buffer().and_then(|b| b.map_readable().ok()) {
-                h.sound.lock().unwrap().put(m.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())));
+                let raw = m.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()));
+                let quiet = h.get().cfg.quiet;
+                if quiet { h.sound.lock().unwrap().put(voice.clean(raw).into_iter()) } else { voice = Voice::default(); h.sound.lock().unwrap().put(raw) }
             }
             Ok(gst::FlowSuccess::Ok)
         }).build());
@@ -124,6 +147,23 @@ fn run(hub: &Arc<Hub>) -> Result<(), pw::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn souffle_retire() {
+        // Un ventilateur, par paquets qui ne tombent pas juste sur 10 ms.
+        let (mut seed, mut low) = (88172645463325252u64, 0f32);
+        let noise: Vec<f32> = (0..RATE * 3).map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            low = low * 0.95 + ((seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.03;
+            low
+        }).collect();
+        let mut v = Voice::default();
+        let out: Vec<f32> = noise.chunks(700).flat_map(|c| v.clean(c.iter().copied())).collect();
+        assert!(noise.len() - out.len() < 480);
+        let force = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+        assert!(force(&out[RATE * 2..]) < force(&noise) / 20.0, "{} {}", force(&out[RATE * 2..]), force(&noise));
+    }
     #[test]
     fn son_en_reserve_puis_borne() {
         let mut s = Sound::default();

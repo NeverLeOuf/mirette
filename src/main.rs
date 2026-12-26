@@ -2,6 +2,7 @@
 mod cam_pw;
 mod cam_v4l;
 mod follow;
+mod fond;
 mod hub;
 mod mic_pw;
 mod net;
@@ -120,6 +121,7 @@ fn main() {
     cam_v4l::start(hub.clone());
     mic_pw::start(hub.clone());
     follow::start(hub.clone());
+    { let h = hub.clone(); std::thread::spawn(move || { let s = h.get(); let on = s.cfg.back != fond::Back::None || s.cfg.glow > 0.0; drop(s); if on { fond::prepare() } fond::restore(&h) }); }
 
     let (tx, rx) = channel();
     let t = tx.clone();

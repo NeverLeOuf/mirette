@@ -1,5 +1,5 @@
 //! La fenêtre : l'image d'abord, les commandes dessous.
-use crate::{cam_v4l, hub::{Framing, Hub, Look, Scene, State, V4l}, net, screen::Screen};
+use crate::{cam_v4l, fond::{self, Back}, hub::{Framing, Hub, Look, Scene, State, V4l}, net, screen::Screen};
 use egui::{Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
@@ -71,6 +71,8 @@ struct App {
     dirty: bool,
     /// Tâche avec mot de passe en cours, et son dernier message.
     job: Arc<Mutex<(bool, String)>>,
+    /// Choix d'une image d'arrière-plan en cours, et son dernier message.
+    photo: Arc<Mutex<(bool, String)>>,
     copied: Option<Instant>,
     #[cfg(feature = "essai")]
     born: Instant,
@@ -94,7 +96,7 @@ pub fn run(hub: Arc<Hub>) -> Result<(), String> {
         *h.egui.lock().unwrap() = Some(cc.egui_ctx.clone());
         let fw = { let s = h.get(); (!s.cfg.paired && !s.cfg.firewall_done).then_some(s.cfg.port) }.and_then(net::firewall);
         Ok(Box::new(App {
-            hub: h, screen: Screen::default(), qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw, panel: true, tab: Tab::Image, dirty: false, job: Default::default(), copied: None,
+            hub: h, screen: Screen::default(), qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw, panel: true, tab: Tab::Image, dirty: false, job: Default::default(), photo: Default::default(), copied: None,
             #[cfg(feature = "essai")]
             born: Instant::now(),
         }))
@@ -220,7 +222,7 @@ fn follow(hub: &Hub) { hub.update(|s| if s.cfg.auto { s.by_hand() } else { s.cfg
 /// La vue actuelle est-elle cette scène ? Une scène qui suit les visages n'a pas de cadre fixe à comparer.
 fn same(s: &Scene, now: &Scene, cam: &str) -> bool {
     let n = Scene { cam: s.cam.clone(), ..now.clone() };
-    (s.cam == now.cam || s.cam == cam) && if s.auto { n.auto && (s.look, s.mirror, s.framing) == (n.look, n.mirror, n.framing) } else { *s == n }
+    (s.cam == now.cam || s.cam == cam) && if s.auto { n.auto && (s.look, s.mirror, s.framing, s.back, s.glow) == (n.look, n.mirror, n.framing, n.back, n.glow) } else { *s == n }
 }
 
 impl eframe::App for App {
@@ -268,6 +270,7 @@ impl App {
         if hit(Key::O) { self.next_cam() }
         if hit(Key::R) { self.panel = !self.panel }
         if hit(Key::Num0) { hub.update(reset); hub.save() }
+        if hit(Key::B) { hub.update(|s| s.cfg.back = if s.cfg.back == Back::None { Back::Strong } else { Back::None }); hub.save() }
         if hit(Key::S) { follow(&hub) }
         for (i, k) in [Key::Num1, Key::Num2, Key::Num3].into_iter().enumerate() { if hit(k) { hub.recall(i) } }
         let z = ui.input(|i| (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) as i32 - i.key_pressed(Key::Minus) as i32);
@@ -278,6 +281,17 @@ impl App {
     fn next_cam(&self) {
         let id = { let s = self.hub.get(); s.phone.as_ref().filter(|p| p.cams.len() > 1).map(|p| p.cams[(p.cams.iter().position(|c| c.id == p.cam).unwrap_or(0) + 1) % p.cams.len()].id.clone()) };
         if let Some(id) = id { self.hub.set_lens(&id) }
+    }
+    /// Ouvre le sélecteur d'images du bureau, sans bloquer la fenêtre.
+    fn picture(&self) {
+        if std::mem::replace(&mut *self.photo.lock().unwrap(), (true, String::new())).0 { return }
+        let (job, hub) = (self.photo.clone(), self.hub.clone());
+        std::thread::spawn(move || {
+            let r = fond::choose(&hub);
+            if let Some(Ok(())) = r { hub.update(|s| s.cfg.back = Back::Picture); hub.save() }
+            *job.lock().unwrap() = (false, r.and_then(Result::err).unwrap_or_default());
+            hub.repaint();
+        });
     }
     fn root(&self, script: String, done: impl FnOnce(&Hub) + Send + 'static) {
         if std::mem::replace(&mut self.job.lock().unwrap().0, true) { return }
@@ -604,6 +618,30 @@ impl App {
             let note = |ui: &mut Ui, t: &str| { ui.add_space(5.0); ui.label(egui::RichText::new(t).font(body(14.0)).color(DOUX)); };
             match self.tab {
                 Tab::Image => {
+                    title(ui, "Arrière-plan");
+                    let r = line(ui, 40.0);
+                    let has = hub.picture.lock().unwrap().is_some();
+                    let mut pick = false;
+                    if let Some(v) = choice(ui, r, cfg.back, &[(Back::None, "Réel"), (Back::Soft, "Doux"), (Back::Strong, "Flou"), (Back::Picture, "Image")]) {
+                        if v == Back::Picture && !has { pick = true } else { hub.update(|s| s.cfg.back = v); hub.save() }
+                    }
+                    let job = self.photo.lock().unwrap().clone();
+                    if cfg.back == Back::Picture {
+                        ui.add_space(6.0);
+                        let r = line(ui, 40.0);
+                        pick |= button(ui, r, "Changer d'image", false);
+                    }
+                    if pick { self.picture() }
+                    if !job.1.is_empty() { note(ui, &job.1) }
+                    if cfg.back != Back::None && fond::broken() { note(ui, "La silhouette n'a pas pu être calculée : toute l'image reste floue.") }
+                    ui.add_space(6.0);
+                    let r = line(ui, 30.0);
+                    p.with_clip_rect(ui.clip_rect()).text(r.left_center(), Align2::LEFT_CENTER, "Lampe douce", body(14.0), DOUX);
+                    if let Some(v) = slider(ui, r.with_min_x(r.left() + 96.0), "Lampe douce", cfg.glow, [0.0, 1.0]) {
+                        hub.update(|s| s.cfg.glow = if v < 0.04 { 0.0 } else { v });
+                        self.dirty = true;
+                    }
+                    note(ui, "Éclaire ton visage sans toucher au décor.");
                     title(ui, "Rendu");
                     const LOOKS: [(Look, &str); 4] = [(Look { light: 0.0, contrast: 0.0, sat: 0.0, warm: 0.0 }, "Naturel"), (Look { light: 0.1, contrast: 0.05, sat: 0.1, warm: 0.55 }, "Chaud"), (Look { light: 0.05, contrast: 0.3, sat: 0.4, warm: 0.0 }, "Vif"), (Look { light: 0.0, contrast: 0.2, sat: -1.0, warm: 0.0 }, "N & B")];
                     let r = line(ui, 40.0);
@@ -645,7 +683,7 @@ impl App {
                         if resp.clicked() { if s.is_some() { hub.recall(i) } else { hub.keep(i) } }
                         if resp.secondary_clicked() { hub.keep(i) }
                     }
-                    note(ui, "« + » garde l'objectif, le cadre et le rendu. Clic droit pour remplacer une scène. Touches 1, 2 et 3.");
+                    note(ui, "« + » garde l'objectif, le cadre, le fond et le rendu. Clic droit pour remplacer une scène. Touches 1, 2 et 3.");
                     if let Some([lo, hi, _]) = info.zoom {
                         title(ui, "Zoom de l'objectif");
                         let r = line(ui, 30.0);
@@ -690,6 +728,12 @@ impl App {
                     let r = line(ui, 40.0);
                     if let Some(v) = choice(ui, r, cfg.mic, &[(false, "Coupé"), (true, "Disponible")]) { hub.update(|s| s.cfg.mic = v); hub.save() }
                     if cfg.mic { note(ui, if info.mic_error.is_empty() { "Choisis le micro « Mirette » dans ton application. Il ne s'ouvre que si elle écoute." } else { &info.mic_error }) }
+                    if cfg.mic {
+                        ui.add_space(8.0);
+                        let r = line(ui, 40.0);
+                        if let Some(v) = choice(ui, r, cfg.quiet, &[(false, "Son naturel"), (true, "Sans bruit")]) { hub.update(|s| s.cfg.quiet = v); hub.save() }
+                        if cfg.quiet { note(ui, "Retire clavier, ventilateur et souffle. À éviter pour la musique.") }
+                    }
                     title(ui, "Discord, Zoom et Brave");
                     match v4l {
                         V4l::Ready(dev) => note(ui, &format!("Prêts : ils voient « Mirette » ({dev}).")),

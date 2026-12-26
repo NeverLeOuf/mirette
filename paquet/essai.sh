@@ -13,7 +13,7 @@ cd /tmp
 /dist/Mirette-x86_64.AppImage --appimage-extract >/dev/null
 lib=/tmp/squashfs-root/usr/lib
 if ldd $lib/*.so* $lib/gstreamer-1.0/*.so squashfs-root/usr/bin/mirette 2>&1 | grep "not found"; then exit 1; fi
-for e in appsrc appsink capsfilter identity h264parse vp9parse openh264dec vp8dec vp9dec videoconvertscale opusdec audioconvert audioresample; do
+for e in appsrc appsink queue capsfilter identity h264parse vp9parse openh264dec vp8dec vp9dec videoconvertscale opusdec audioconvert audioresample; do
   LD_LIBRARY_PATH=$lib GST_PLUGIN_SYSTEM_PATH_1_0=$lib/gstreamer-1.0 GST_PLUGIN_SCANNER_1_0=$lib/gst-plugin-scanner /gst-inspect --exists $e || { echo "élément absent : $e"; exit 1; }
 done
 LD_LIBRARY_PATH=$lib GST_PLUGIN_SYSTEM_PATH_1_0=$lib/gstreamer-1.0 GST_PLUGIN_SCANNER_1_0=$lib/gst-plugin-scanner /gst-inspect va | grep -q libgstva.so || { echo "greffon va refusé"; exit 1; }
