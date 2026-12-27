@@ -173,6 +173,8 @@ pub struct State {
     /// Port réellement ouvert, voisin de celui des réglages si un autre programme l'occupe.
     pub port: u16,
     pub step: Option<(Step, Instant)>,
+    /// Première offre d'une série restée sans liaison.
+    pub tried: Option<Instant>,
     /// Le téléphone a joint la page mais la vidéo n'a pas pu passer.
     pub blocked: bool,
     pub phone: Option<Info>,
@@ -263,7 +265,7 @@ impl Hub {
     }
     fn with(cfg: Config) -> Arc<Hub> {
         Arc::new(Hub {
-            st: Mutex::new(State { port: cfg.port, step: None, blocked: false, cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
+            st: Mutex::new(State { port: cfg.port, step: None, tried: None, blocked: false, cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
             latest: Mutex::new(None),
             fresh: Condvar::new(),
             phone_tx: Mutex::new(None),
@@ -376,6 +378,13 @@ impl State {
         self.step.filter(|(_, t)| t.elapsed() < Duration::from_secs(120)).map(|s| s.0)
     }
     pub fn reach(&mut self, n: Step) {
+        // Le téléphone recommence toutes les dix secondes environ : une offre de plus veut dire que la vidéo ne passe pas.
+        if n == Step::Link {
+            let again = self.step.is_some_and(|(s, t)| s == Step::Link && t.elapsed() < Duration::from_secs(15));
+            let first = self.tried.filter(|_| again).unwrap_or_else(Instant::now);
+            self.tried = Some(first);
+            self.blocked |= first.elapsed() > Duration::from_secs(8);
+        }
         // La page se recharge parfois pendant la connexion : on n'affiche pas de recul immédiat.
         if self.step.is_none_or(|(s, t)| n >= s || t.elapsed() > Duration::from_secs(3)) { self.step = Some((n, Instant::now())) }
     }
@@ -426,4 +435,22 @@ fn idle(w: u32, h: u32) -> Arc<Vec<u8>> {
         crate::yuy2::scale(&src, 1280, 720, crate::yuy2::Crop::full(1280, 720), false, &mut dst, w, h);
         Arc::new(dst)
     }).clone()
+}
+
+#[cfg(test)]
+mod etapes {
+    use super::*;
+    #[test]
+    fn video_bloquee() {
+        let hub = Hub::for_test();
+        let ago = |s| Instant::now() - Duration::from_secs(s);
+        let offer = |tried, last| { let mut s = hub.get(); (s.blocked, s.tried, s.step) = (false, Some(ago(tried)), Some((Step::Link, ago(last)))); s.reach(Step::Link); s.blocked };
+        assert!(!offer(1, 1), "deux offres rapprochées : rien d'anormal");
+        assert!(offer(10, 9), "toujours rien après dix secondes");
+        assert!(!offer(3600, 3600), "un essai abandonné il y a longtemps ne compte pas");
+        // La page rechargée ne fait pas reculer l'affichage tout de suite.
+        let mut s = hub.get();
+        s.reach(Step::Page);
+        assert_eq!(s.step(), Some(Step::Link));
+    }
 }

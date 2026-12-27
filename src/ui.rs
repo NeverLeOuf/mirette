@@ -355,10 +355,10 @@ impl App {
         let x = q.right() + gap;
         let para = |t: &str, f: FontId, c: Color32| p.layout(t.into(), f, c, col);
         let title = para(match step {
+            _ if blocked => "La vidéo n'arrive pas",
             Some(Step::Found) => "Téléphone trouvé",
             Some(Step::Page) => "Plus qu'un geste",
             Some(Step::Link) => "Connexion…",
-            None if blocked => "La vidéo n'arrive pas",
             None if paired => "Rouvre Mirette sur ton téléphone",
             None => "Scanne avec ton téléphone",
         }, display(34.0), TEXTE);

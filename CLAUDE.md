@@ -5,6 +5,12 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 ## Choix faits
 - PC : Rust, Linux d'abord (testé sur KDE Wayland, carte AMD). Téléphone : une simple page web (`web/index.html`), rien à installer.
 - WebRTC par str0m, H.264, page servie en HTTPS avec un certificat auto-signé. Le QR code porte le jeton dans le fragment de l'adresse.
+- Nom fixe `mirette.local` (`src/mdns.rs`) : répondeur mDNS maison, qui cohabite avec Avahi. Nom choisi une fois (`Config::host`), `mirette-2` si un autre PC l'a déjà. Il répond aussi « pas d'IPv6 » (NSEC).
+- Certificats (`cert` dans `src/web.rs`) : un par nom ou adresse, dans `certificats/`, jamais refait avant 790 jours. Un certificat commun changerait à chaque réseau et le téléphone avertirait de nouveau. Le nom est choisi par SNI, l'adresse par la connexion.
+- Le QR code mène en HTTP à l'adresse IP (toujours joignable). `web/bienvenue.html` explique l'avertissement, puis envoie vers le nom en HTTPS ; si le certificat est déjà accepté, elle passe sans rien montrer. Même port pour HTTP et HTTPS.
+- Pas de `start_url` dans le manifeste : l'icône de l'écran d'accueil garde l'adresse avec la clé.
+- Étapes de connexion (`State::reach`, `blocked`) : des offres répétées sans liaison veulent dire que l'UDP ne passe pas.
+- Pare-feu (`net::firewall`) : firewalld dit si le port est ouvert, ufw cache ses règles. `firewall-cmd` refuse `--add-port` et `--add-service` ensemble.
 - Décodage GStreamer sur la carte graphique (`vah264dec` → `vapostproc` → NV12), repli processeur. NV12 → YUY2 dans `src/yuy2.rs` : le pilote AMD refuse YUY2 en sortie de `vapostproc`.
 - Caméra virtuelle PipeWire (`src/cam_pw.rs`). Sortie v4l2loopback facultative (`src/cam_v4l.rs`) pour les apps Chromium, où la caméra PipeWire est coupée par défaut.
 - La caméra du téléphone se ferme quand personne ne regarde. `Hub::live_wanted()` décide ; elle reste ouverte 6 s après la connexion pour que le débit se stabilise.
@@ -27,7 +33,7 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 24 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo test --release` : 27 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
@@ -45,6 +51,7 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 Dans le cloud, liaison coupée sans prévenir : image revenue en 2 s. Wi-Fi imité (0 à 20 ms d'à-coups) : 95 % des images à moins de 36 ms d'écart, contre 46 sans la cadence ; le PC ajoute environ 14 ms, contre 9.
 Dans le cloud, sans carte graphique : 2,1 ms par recherche de visages, 1,1 ms par image pour le rendu en 1080p.
 Arrière-plan en 1080p sur 4 cœurs du cloud : 14,5 ms par image pour le flou, 11 pour une image, 10 pour la lampe seule ; rien quand tout est éteint. De bout en bout sur cette machine chargée : 39 ms de retard contre 17.
+Connexion, Chromium sur un réseau imité : 0,2 s après le toucher, 0,3 s après un nouveau scan. Mirette relancée : revenu en 0,2 à 0,5 s. Adresse du PC changée : le nom suit en moins de 2 s, mais Chromium garde l'ancienne près d'une minute (57 s mesurées).
 Essai de bout en bout dans le cloud : Chromium doit ouvrir `https://127.0.0.1:7443`, et WirePlumber 0.4 se lance en deux (`-c main.conf`, `-c policy.conf`).
 
 ## Reste à faire
