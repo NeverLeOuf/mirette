@@ -3,7 +3,7 @@ use crate::{hub::{Hub, Info}, net, pace::Pace, video::Decoder, yuy2::Turn};
 use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr, UdpSocket},
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -16,6 +16,11 @@ pub enum Ev {
 }
 
 static CURRENT: Mutex<Option<(Sender<Ev>, JoinHandle<()>)>> = Mutex::new(None);
+
+/// Numéro de la liaison en cours, zéro s'il n'y en a pas. Le téléphone le compare au sien pour savoir,
+/// quand plus rien ne répond, si c'est le Wi-Fi qui a calé ou le PC qui l'a oublié.
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+pub fn serial() -> u64 { SERIAL.load(Ordering::Relaxed) }
 
 /// Coupe la liaison en cours et attend que ses ports soient libres.
 pub fn stop() {
@@ -82,20 +87,21 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
 
     let (tx, rx) = mpsc::channel();
     let alive = Arc::new(AtomicBool::new(true));
-    let mut socks = vec![];
+    let (mut socks, mut readers) = (vec![], vec![]);
     for (_, ip) in net::addresses() {
         let Ok(s) = UdpSocket::bind((ip, port)) else { continue };
-        grow_buffer(&s);
+        tune_socket(&s);
         s.set_read_timeout(Some(Duration::from_millis(100))).ok();
         let (r, tx, alive, local) = (s.try_clone().map_err(|e| e.to_string())?, tx.clone(), alive.clone(), s.local_addr().unwrap());
-        std::thread::spawn(move || {
+        readers.push(std::thread::spawn(move || {
+            crate::rang::monter();
             let mut b = [0u8; 2048];
             while alive.load(Ordering::Relaxed) {
                 if let Ok((n, from)) = r.recv_from(&mut b) {
                     if tx.send(Ev::Packet(from, local, b[..n].to_vec())).is_err() { break }
                 }
             }
-        });
+        }));
         socks.push((local, s));
     }
     if socks.is_empty() { return Err(format!("le port {port} est déjà pris")) }
@@ -103,14 +109,20 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
     *hub.phone_tx.lock().unwrap() = Some(tx.clone());
     let h = hub.clone();
     let j = std::thread::Builder::new().name("rtc".into()).spawn(move || {
-        if let Err(e) = run(&h, rtc, &rx, &socks, name) { eprintln!("liaison : {e}") }
+        crate::rang::monter();
+        // L'heure ne se répète pas, même si Mirette redémarre.
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+        SERIAL.store(id, Ordering::Relaxed);
+        if let Err(e) = run(&h, rtc, &rx, &socks, name, id) { eprintln!("liaison : {e}") }
+        SERIAL.store(0, Ordering::Relaxed);
         alive.store(false, Ordering::Relaxed);
+        // Un paquet vide réveille chaque lecteur : le port est libre tout de suite pour la liaison suivante.
+        for (local, s) in &socks { let _ = s.send_to(&[], local); }
         drop(socks);
-        // Les lecteurs rendent le port au plus tard après leur délai de lecture.
-        std::thread::sleep(Duration::from_millis(120));
+        for r in readers { let _ = r.join(); }
         *h.phone_tx.lock().unwrap() = None;
         h.update(|s| { s.phone = None; s.stats = Default::default(); s.pulse.clear() });
-        h.clear();
+        h.fade();
     }).unwrap();
     *cur = Some((tx, j));
     Ok(tune(&answer, kbps, crate::video::high_ready()))
@@ -120,20 +132,27 @@ fn warn(text: String) {
     std::thread::spawn(move || std::process::Command::new("notify-send").args(["-a", "Mirette", "-i", "mirette", "Mirette", &text]).status());
 }
 
-/// Une image clé arrive en rafale : le tampon par défaut peut déborder.
-fn grow_buffer(s: &UdpSocket) {
+/// Une image clé arrive en rafale : le tampon par défaut peut déborder. Et nos demandes de renvoi, minuscules,
+/// passent devant le reste sur un Wi-Fi chargé (marque EF, rangée dans la file « vidéo » du Wi-Fi).
+fn tune_socket(s: &UdpSocket) {
     use std::os::fd::AsRawFd;
-    let n: libc::c_int = 4 << 20;
-    unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, &n as *const _ as _, 4) };
+    let set = |level, name, n: libc::c_int| unsafe { libc::setsockopt(s.as_raw_fd(), level, name, &n as *const _ as _, 4) };
+    set(libc::SOL_SOCKET, libc::SO_RCVBUF, 4 << 20);
+    set(libc::IPPROTO_IP, libc::IP_TOS, 0xb8);
 }
 
-fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, UdpSocket)], name: String) -> Result<(), String> {
+/// Silence au-delà duquel trop d'images manquent pour espérer les rattraper une à une.
+const HOLE: Duration = Duration::from_millis(200);
+
+fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, UdpSocket)], name: String, id: u64) -> Result<(), String> {
     let (mut chan, mut mid): (Option<ChannelId>, Option<Mid>) = (None, None);
     let mut dec: Option<(Decoder, &'static str)> = None;
     let mut audio: Option<crate::mic_pw::Decoder> = None;
     let (mut sw, mut need_key, mut asked) = (false, true, Instant::now() - Duration::from_secs(9));
     let (mut frames, mut bytes, mut since) = (0u32, 0usize, Instant::now());
     let mut low = false;
+    // Dernier paquet reçu. `hurry` : une image clé ferait gagner du temps, mais on montre ce qui vient.
+    let (mut heard, mut hurry) = (Instant::now(), false);
     // Images reçues qui attendent leur tour.
     let mut pace = Pace::default();
     let mut queue: VecDeque<(Instant, Vec<u8>, Instant, Turn)> = VecDeque::new();
@@ -163,7 +182,11 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                     }
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => return Ok(()),
                     Event::MediaAdded(m) => if m.kind == MediaKind::Video { mid = Some(m.mid) },
-                    Event::ChannelOpen(id, _) => { chan = Some(id); hub.sync(true) }
+                    Event::ChannelOpen(c, _) => {
+                        chan = Some(c);
+                        if let Some(mut c) = rtc.channel(c) { let _ = c.write(false, format!(r#"{{"t":"link","n":{id}}}"#).as_bytes()); }
+                        hub.sync(true)
+                    }
                     Event::ChannelClose(_) => return Ok(()),
                     Event::ChannelData(d) => {
                         #[derive(serde::Deserialize)]
@@ -203,6 +226,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                         // Sans indication, le sens n'a pas changé. str0m donne l'angle de l'image reçue, pas celui qui la redresse.
                         if let Some(o) = d.ext_vals.video_orientation { turn = match o { Deg0 => Turn::None, Deg270 => Turn::Right, Deg180 => Turn::Half, Deg90 => Turn::Left } }
                         frames += 1;
+                        hurry = false;
                         bytes += d.data.len();
                         if !d.contiguous { need_key = true }
                         if d.is_keyframe() { need_key = false }
@@ -221,7 +245,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                 },
             }
         };
-        if need_key && connected && hub.get().live_wanted() && asked.elapsed() > Duration::from_millis(300) {
+        if (need_key || hurry) && connected && hub.get().live_wanted() && asked.elapsed() > Duration::from_millis(300) {
             if let Some(mut w) = mid.and_then(|m| rtc.writer(m)) {
                 asked = Instant::now();
                 let _ = w.request_keyframe(None, KeyframeRequestKind::Pli);
@@ -231,6 +255,8 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
         if since.elapsed() >= Duration::from_secs(1) {
             let t = since.elapsed().as_secs_f32();
             { let mut s = hub.get(); s.stats.fps = frames as f32 / t; s.stats.kbps = bytes as f32 * 8.0 / 1000.0 / t; s.beat() }
+            #[cfg(feature = "essai")]
+            if std::env::var_os("MIRETTE_MESURE").is_some() { let s = hub.get(); eprintln!("mesure {:.1} ms sur le PC, {:.0} i/s, {:.0} kbit/s", s.stats.pc_ms, s.stats.fps, s.stats.kbps) }
             (frames, bytes, since) = (0, 0, Instant::now());
             hub.repaint();
             if let Some(e) = dec.as_ref().and_then(|(d, _)| d.error()) {
@@ -247,6 +273,9 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
             Ok(Ev::Packet(source, destination, b)) => {
                 if let Ok(contents) = b.as_slice().try_into() {
                     let i = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
+                    // Retour après une coupure : trop de paquets perdus pour les redemander.
+                    if heard.elapsed() > HOLE && dec.is_some() { hurry = true }
+                    heard = Instant::now();
                     if rtc.accepts(&i) { rtc.handle_input(i).map_err(err)? }
                 }
             }

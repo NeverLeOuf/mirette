@@ -190,6 +190,21 @@ pub struct Frame {
     pub data: Vec<u8>,
     pub at: Instant,
 }
+/// Mémoire des images déjà montrées. Une image pèse 4 Mo : en redemander au système à chaque fois coûte des millisecondes.
+static SPARE: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+/// Un tampon de `n` octets, au contenu quelconque : à remplir en entier.
+pub fn buffer(n: usize) -> Vec<u8> {
+    let mut v = SPARE.lock().unwrap().pop().unwrap_or_default();
+    v.resize(n, 0);
+    v
+}
+pub fn give_back(v: Vec<u8>) {
+    let mut s = SPARE.lock().unwrap();
+    if s.len() < 4 { s.push(v) }
+}
+impl Drop for Frame {
+    fn drop(&mut self) { give_back(std::mem::take(&mut self.data)) }
+}
 
 pub struct Hub {
     st: Mutex<State>,
@@ -336,7 +351,23 @@ impl Hub {
     pub fn latest(&self) -> Option<Arc<Frame>> {
         self.latest.lock().unwrap().clone()
     }
+    /// La liaison est tombée. L'image reste figée le temps d'une reconnexion : l'écran d'attente en plein appel
+    /// se verrait bien plus.
+    pub fn fade(self: &Arc<Self>) {
+        const KEEP: Duration = Duration::from_millis(2500);
+        let h = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(KEEP);
+            if h.latest().is_some_and(|f| f.at.elapsed() >= KEEP) { h.clear() }
+        });
+    }
+    /// Attend une image plus récente que `old`, au plus `d`.
+    pub fn wait_new(&self, old: Option<Instant>, d: Duration) -> Option<Instant> {
+        let g = self.fresh.wait_timeout_while(self.latest.lock().unwrap(), d, |f| f.as_ref().map(|f| f.at) == old).unwrap().0;
+        g.as_ref().map(|f| f.at)
+    }
     /// Attend une image, au plus `d`.
+    #[cfg(test)]
     pub fn wait(&self, d: Duration) {
         drop(self.fresh.wait_timeout(self.latest.lock().unwrap(), d).unwrap());
     }

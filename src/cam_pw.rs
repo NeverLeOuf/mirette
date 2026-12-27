@@ -37,6 +37,7 @@ pub fn start(hub: Arc<Hub>) {
 }
 
 fn run(hub: &Arc<Hub>) -> Result<(), pw::Error> {
+    crate::rang::monter();
     pw::init();
     let ml = pw::main_loop::MainLoopRc::new(None)?;
     let ctx = pw::context::ContextRc::new(&ml, None)?;
