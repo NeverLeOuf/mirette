@@ -633,7 +633,7 @@ impl App {
                     }
                     if pick { self.picture() }
                     if !job.1.is_empty() { note(ui, &job.1) }
-                    if cfg.back != Back::None && fond::broken() { note(ui, "La silhouette n'a pas pu être calculée : toute l'image reste floue.") }
+                    if cfg.back != Back::None && (fond::broken() || hub.gpu.blind()) { note(ui, "La silhouette n'a pas pu être calculée : toute l'image reste floue.") }
                     ui.add_space(6.0);
                     let r = line(ui, 30.0);
                     p.with_clip_rect(ui.clip_rect()).text(r.left_center(), Align2::LEFT_CENTER, "Lampe douce", body(14.0), DOUX);

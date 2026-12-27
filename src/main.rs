@@ -3,12 +3,14 @@ mod cam_pw;
 mod cam_v4l;
 mod follow;
 mod fond;
+mod gpu;
 mod hub;
 mod mic_pw;
 mod net;
 mod pace;
 mod rtc;
 mod screen;
+mod silhouette;
 mod ui;
 mod video;
 mod web;
@@ -98,7 +100,8 @@ fn fail(m: String) -> ! {
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
-    if !["", "--fond", "quit"].contains(&arg.as_str()) { fail("usage : mirette [--fond | quit]".into()) }
+    if arg == "--mesure" { return gpu::measure().unwrap_or_else(|e| fail(e)) }
+    if !["", "--fond", "quit"].contains(&arg.as_str()) { fail("usage : mirette [--fond | quit | --mesure]".into()) }
     // Déjà lancée : on lui parle, puis on s'efface.
     if let Ok(mut s) = UnixStream::connect(socket()) {
         let _ = s.write_all(match arg.as_str() { "quit" => b"q", "--fond" => b"-", _ => b"o" });
@@ -116,12 +119,13 @@ fn main() {
     gstreamer::init().unwrap_or_else(|e| fail(format!("GStreamer : {e}")));
     str0m::crypto::from_feature_flags().install_process_default();
     let hub = Hub::new();
+    hub.gpu.prepare();
     web::start(hub.clone()).unwrap_or_else(|e| fail(e));
     cam_pw::start(hub.clone());
     cam_v4l::start(hub.clone());
     mic_pw::start(hub.clone());
     follow::start(hub.clone());
-    { let h = hub.clone(); std::thread::spawn(move || { let s = h.get(); let on = s.cfg.back != fond::Back::None || s.cfg.glow > 0.0; drop(s); if on { fond::prepare() } fond::restore(&h) }); }
+    { let h = hub.clone(); std::thread::spawn(move || fond::restore(&h)); }
 
     let (tx, rx) = channel();
     let t = tx.clone();
