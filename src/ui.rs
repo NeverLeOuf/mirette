@@ -1,5 +1,5 @@
 //! La fenêtre : l'image d'abord, les commandes dessous.
-use crate::{cam_v4l, fond::{self, Back}, hub::{Framing, Hub, Look, Scene, State, V4l}, net, screen::Screen};
+use crate::{cam_v4l, fond::{self, Back}, hub::{Framing, Hub, Look, Scene, State, Step, V4l}, net, screen::Screen};
 use egui::{Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
@@ -64,7 +64,9 @@ struct App {
     qr: Option<(String, usize, Vec<bool>)>,
     net: (Instant, Vec<(String, std::net::Ipv4Addr)>),
     ip: usize,
-    fw: Option<(&'static str, Vec<String>)>,
+    /// Pare-feu, revérifié en arrière-plan tant qu'aucun téléphone n'est là.
+    fw: Arc<Mutex<Option<net::Wall>>>,
+    fw_at: Option<Instant>,
     panel: bool,
     tab: Tab,
     /// Un curseur a bougé : à enregistrer quand on le lâche.
@@ -94,9 +96,8 @@ pub fn run(hub: Arc<Hub>) -> Result<(), String> {
             s.interaction.selectable_labels = false;
         });
         *h.egui.lock().unwrap() = Some(cc.egui_ctx.clone());
-        let fw = { let s = h.get(); (!s.cfg.paired && !s.cfg.firewall_done).then_some(s.cfg.port) }.and_then(net::firewall);
         Ok(Box::new(App {
-            hub: h, screen: Screen::default(), qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw, panel: true, tab: Tab::Image, dirty: false, job: Default::default(), photo: Default::default(), copied: None,
+            hub: h, screen: Screen::default(), qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw: Default::default(), fw_at: None, panel: true, tab: Tab::Image, dirty: false, job: Default::default(), photo: Default::default(), copied: None,
             #[cfg(feature = "essai")]
             born: Instant::now(),
         }))
@@ -306,8 +307,14 @@ impl App {
 
     /* Premier contact ------------------------------------------------------ */
     fn pair(&mut self, ui: &mut Ui, area: Rect) {
-        let (port, token, err, paired) = { let s = self.hub.get(); (s.cfg.port, s.cfg.token.clone(), s.error.clone(), s.cfg.paired) };
-        if self.hub.get().cfg.firewall_done { self.fw = None }
+        let (port, token, err, paired, step, blocked, opened, name) = { let s = self.hub.get(); (s.port, s.cfg.token.clone(), s.error.clone(), s.cfg.paired, s.step(), s.blocked, s.cfg.firewall_done, s.cfg.host.clone()) };
+        if self.fw_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            self.fw_at = Some(Instant::now());
+            let (fw, hub) = (self.fw.clone(), self.hub.clone());
+            std::thread::spawn(move || { let w = net::firewall(port); *fw.lock().unwrap() = w; hub.repaint() });
+        }
+        // Un téléphone qui a joint le PC prouve que le pare-feu est ouvert.
+        let wall = self.fw.lock().unwrap().clone().filter(|w| blocked || (step.is_none() && (w.sure || !paired && !opened)));
         let nets = self.net.1.clone();
         self.ip = self.ip.min(nets.len().saturating_sub(1));
         let p = ui.painter().clone();
@@ -322,8 +329,9 @@ impl App {
             p.text(area.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Branche-le au même réseau que ton téléphone.", body(16.0), DOUX);
             return;
         };
-        let host = format!("https://{ip}:{port}");
-        let url = format!("{host}/#k={token}");
+        // Le code mène à l'adresse, toujours joignable ; la page d'accueil passe ensuite au nom, qui ne change pas.
+        let url = format!("http://{ip}:{port}/#k={token}");
+        let host = if name.is_empty() { format!("{ip}:{port}") } else { format!("{name}.local:{port}") };
         if self.qr.as_ref().is_none_or(|q| q.0 != url) {
             if let Ok(c) = qrcode::QrCode::with_error_correction_level(&url, qrcode::EcLevel::M) {
                 self.qr = Some((url.clone(), c.width(), c.to_colors().iter().map(|c| *c == qrcode::Color::Dark).collect()));
@@ -346,15 +354,25 @@ impl App {
 
         let x = q.right() + gap;
         let para = |t: &str, f: FontId, c: Color32| p.layout(t.into(), f, c, col);
-        let title = para(if paired { "Rouvre Mirette sur ton téléphone" } else { "Scanne avec ton téléphone" }, display(34.0), TEXTE);
-        let steps: [(&str, &str); 3] = if paired {
-            [("L'onglet est encore ouvert", "Il se reconnecte tout seul."), ("Il est fermé", "Scanne à nouveau : le code n'a pas changé."), ("Rien ne se passe", "Vérifie que le téléphone est sur le même Wi-Fi que ce PC.")]
+        let title = para(match step {
+            _ if blocked => "La vidéo n'arrive pas",
+            Some(Step::Found) => "Téléphone trouvé",
+            Some(Step::Page) => "Plus qu'un geste",
+            Some(Step::Link) => "Connexion…",
+            None if paired => "Rouvre Mirette sur ton téléphone",
+            None => "Scanne avec ton téléphone",
+        }, display(34.0), TEXTE);
+        // Dès que le téléphone répond, on le suit étape par étape.
+        let list = paired && step.is_none();
+        let steps: [(&str, &str); 3] = if list {
+            [("L'onglet est encore ouvert", "Il se reconnecte tout seul."), ("Il est fermé", "Scanne à nouveau : la caméra repart aussitôt."), ("Rien ne se passe", "Vérifie que le téléphone est sur le même Wi-Fi que ce PC.")]
         } else {
-            [("Vise le code", "Avec l'appareil photo, sur le même Wi-Fi que ce PC."), ("Passe l'avertissement", "Il est normal : la page vient de ton PC, pas d'internet. « Paramètres avancés », puis continuer."), ("Ouvre la caméra", "« Mirette » apparaît alors dans tes applications.")]
+            [("Vise le code", "Avec l'appareil photo, sur le même Wi-Fi que ce PC."), ("Passe l'avertissement", "Il est normal, et le téléphone te montre où toucher. Une seule fois."), ("Ouvre la caméra", "« Mirette » apparaît ensuite dans tes applications.")]
         };
         let rows: Vec<_> = steps.iter().map(|(a, b)| (para(a, semi(16.5), TEXTE), p.layout(b.to_string(), body(15.0), DOUX, col - 40.0))).collect();
         let job = self.job.lock().unwrap().clone();
-        let extra = if self.fw.is_some() { 118.0 } else { 0.0 } + if err.is_empty() { 0.0 } else { 40.0 };
+        let extra = if wall.is_some() { 118.0 } else { 0.0 } + if err.is_empty() { 0.0 } else { 40.0 } + if blocked && wall.is_none() { 62.0 } else { 0.0 };
+        let at_step = match step { None => None, Some(Step::Found) => Some(1), Some(Step::Page) => Some(2), Some(Step::Link) => Some(3) };
         let h = title.size().y + 26.0 + rows.iter().map(|r| r.0.size().y + r.1.size().y + 20.0).sum::<f32>() + 44.0 + extra;
         let mut y = area.center().y - h / 2.0;
         let th = title.size().y;
@@ -362,22 +380,27 @@ impl App {
         y += th + 26.0;
         for (i, (a, b)) in rows.into_iter().enumerate() {
             let at = pos2(x + 9.0, y + a.size().y / 2.0);
-            if paired { p.circle_filled(at, 4.0, VISEUR); } else { p.text(at, Align2::CENTER_CENTER, (i + 1).to_string(), display(20.0), VISEUR); }
+            if list { p.circle_filled(at, 4.0, VISEUR); } else if at_step.is_some_and(|n| i < n) { p.text(at, Align2::CENTER_CENTER, ic::CHECK, icon(20.0), VISEUR); } else { p.text(at, Align2::CENTER_CENTER, (i + 1).to_string(), display(20.0), VISEUR); }
             let (ha, hb) = (a.size().y, b.size().y);
-            p.galley(pos2(x + 38.0, y), a, TEXTE);
-            p.galley(pos2(x + 38.0, y + ha + 3.0), b, DOUX);
+            let dim = if at_step.is_some_and(|n| i != n) { 0.45 } else { 1.0 };
+            p.galley_with_override_text_color(pos2(x + 38.0, y), a, TEXTE.gamma_multiply(dim));
+            p.galley_with_override_text_color(pos2(x + 38.0, y + ha + 3.0), b, DOUX.gamma_multiply(dim));
             y += ha + hb + 20.0;
         }
-        if let Some((name, cmds)) = self.fw.clone() {
+        if let Some(w) = wall {
             let r = Rect::from_min_size(pos2(x, y), vec2(col, 106.0));
             p.rect_filled(r, 16, PLAN);
-            let msg = if job.1.is_empty() { format!("Le pare-feu ({name}) bloque sans doute le téléphone.") } else { job.1.clone() };
+            let msg = if job.1.is_empty() { format!("Le pare-feu ({}) {} le téléphone.", w.name, if w.sure { "bloque" } else { "bloque sans doute" }) } else { job.1.clone() };
             let g = p.layout(msg, body(14.5), TEXTE, col - 32.0);
             p.galley(r.min + vec2(16.0, 14.0), g, TEXTE);
             if button(ui, Rect::from_min_size(r.left_bottom() + vec2(16.0, -50.0), vec2(col - 32.0, 36.0)), if job.0 { "En attente du mot de passe…" } else { "Autoriser sur le réseau local" }, true) {
-                self.root(cmds.join(" && "), |h| { h.update(|s| s.cfg.firewall_done = true); h.save() });
+                self.root(w.open.join(" && "), |h| { h.update(|s| { s.cfg.firewall_done = true; s.blocked = false }); h.save() });
+                self.fw_at = None;
             }
             y += 118.0;
+        } else if blocked {
+            p.galley(pos2(x, y), para("Le téléphone voit le PC, mais le réseau bloque l'image. Un Wi-Fi invité ou un VPN fait souvent cela.", body(14.5), TEXTE), TEXTE);
+            y += 62.0;
         }
         if !err.is_empty() { p.text(pos2(x, y + 8.0), Align2::LEFT_TOP, &err, body(14.5), DIRECT); y += 40.0 }
         // Adresse à recopier, et choix du réseau s'il y en a plusieurs.

@@ -115,6 +115,8 @@ const store = { get: k => { try { return localStorage.getItem(k) } catch { retur
 const hash = new URLSearchParams(location.hash.slice(1)).get('k');
 if (hash) store.set('cle', hash);
 const key = hash || store.get('cle') || '';
+// La clé reste dans l'adresse : l'icône posée sur l'écran d'accueil n'a pas accès à la mémoire de Safari.
+if (key && !hash) history.replaceState(null, '', '#k=' + key);
 
 let want = { live: true, cam: '', w: 1920, h: 1080, fps: 30, zoom: null, ev: 0, torch: false, lock: false, mic: false, listen: false, kbps: 11000, paused: false, auto: false };
 let micSender, micTrack, micBusy = false, micAsked = false, micErr = '';
@@ -181,6 +183,7 @@ async function camera() {
   stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...pick, ...size } });
   track = stream.getVideoTracks()[0];
   track.contentHint = 'motion';
+  store.set('deja', '1');
   open = track.getSettings().deviceId || want.cam || '?';
   // Le téléphone peut nous retirer la caméra (appel, autre application) : on la reprend dès que possible.
   track.onended = () => { if (track) { close(); apply(); } };
@@ -288,7 +291,7 @@ function show() {
   $('pause').setAttribute('aria-pressed', !!want.paused); $('suivre').setAttribute('aria-pressed', !!want.auto);
   $('mesure').textContent = up && track ? sent : '';
   lenses(); vigil();
-  if (!up) state('Connexion…'); else if (lastErr) state(lastErr); else if (micTrack) state(want.used ? 'En direct avec le micro' : 'Micro écouté', 'direct'); else if (want.paused) state('En pause'); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
+  if (!up) { const t = retry < 4 ? 'Connexion au PC…' : 'PC introuvable. Mirette est-elle ouverte, sur le même Wi-Fi ?'; state(t); if (!$('accueil').hidden && track) $('texte').textContent = t; } else if (lastErr) state(lastErr); else if (micTrack) state(want.used ? 'En direct avec le micro' : 'Micro écouté', 'direct'); else if (want.paused) state('En pause'); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
 }
 
 /* Liaison --------------------------------------------------------------- */
@@ -317,7 +320,9 @@ async function connect() {
       try { tr.setCodecPreferences([...all].sort((a, b) => rank(a) - rank(b))); } catch {}
     }
     await me.setLocalDescription(await me.createOffer());
-    const r = await fetch('/offer', { method: 'POST', body: JSON.stringify({ key, name: name(), sdp: me.localDescription.sdp }) });
+    // Si le PC a disparu, Safari attendrait une minute avant de le dire.
+    const stop = new AbortController(), late = setTimeout(() => stop.abort(), 4000);
+    const r = await fetch('/offer', { method: 'POST', signal: stop.signal, body: JSON.stringify({ key, name: name(), sdp: me.localDescription.sdp }) }).finally(() => clearTimeout(late));
     if (pc !== me) return;
     if (r.status === 403) { started = false; close(); screen('Scanne le code du PC', await r.text()); return; }
     if (!r.ok) throw Error(await r.text());
@@ -397,11 +402,17 @@ $('ouvrir').onclick = async () => {
   started = true;
   awake();
   navigator.getBattery?.().then(b => { battery = b; b.onlevelchange = b.onchargingchange = say; });
+  // Déjà venu : la liaison se fait pendant que la caméra s'ouvre. La première fois, la question d'abord.
+  const both = store.get('deja');
+  if (both) connect();
   await apply();
-  if (started) { $('texte').textContent = 'Connexion au PC…'; bright(); connect(); }
+  if (started) { bright(); if (!both) connect(); show(); }
 };
-// Permission déjà donnée : on démarre sans rien demander.
-if (key) navigator.permissions?.query({ name: 'camera' }).then(p => { if (p.state === 'granted') $('ouvrir').click(); }).catch(() => {});
+// Permission déjà donnée, ou déjà accordée une fois (Safari ne s'en souvient pas et repose sa question) : on démarre seul.
+if (key) (async () => {
+  let p; try { p = (await navigator.permissions.query({ name: 'camera' })).state; } catch {}
+  if (!started && (p === 'granted' || (p !== 'denied' && store.get('deja')))) $('ouvrir').click();
+})();
 </script>
 </body>
 </html>

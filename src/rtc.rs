@@ -68,7 +68,7 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
 
     // L'offre est validée avant de couper la liaison existante.
     let mut cur = CURRENT.lock().unwrap();
-    let (port, kbps) = { let s = hub.get(); (s.cfg.port, s.cfg.kbps()) };
+    let (port, kbps) = { let s = hub.get(); (s.port, s.cfg.kbps()) };
     let answer = {
         let ips = net::addresses();
         for (_, ip) in &ips {
@@ -103,7 +103,10 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
     *hub.phone_tx.lock().unwrap() = Some(tx.clone());
     let h = hub.clone();
     let j = std::thread::Builder::new().name("rtc".into()).spawn(move || {
-        if let Err(e) = run(&h, rtc, &rx, &socks, name) { eprintln!("liaison : {e}") }
+        if let Err(e) = run(&h, rtc, &rx, &socks, name) {
+            eprintln!("liaison : {e}");
+            h.update(|s| { s.blocked |= s.phone.is_none(); s.step = None });
+        }
         alive.store(false, Ordering::Relaxed);
         drop(socks);
         // Les lecteurs rendent le port au plus tard après leur délai de lecture.
@@ -112,6 +115,7 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
         h.update(|s| { s.phone = None; s.stats = Default::default(); s.pulse.clear() });
         h.clear();
     }).unwrap();
+    hub.update(|s| s.reach(crate::hub::Step::Link));
     *cur = Some((tx, j));
     Ok(tune(&answer, kbps, crate::video::high_ready()))
 }
@@ -158,7 +162,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                 Output::Event(e) => match e {
                     Event::Connected => {
                         connected = true;
-                        hub.update(|s| { s.phone = Some(Info { name: name.clone(), ..Default::default() }); s.cfg.paired = true; s.linked = Some(Instant::now()); s.error.clear() });
+                        hub.update(|s| { s.phone = Some(Info { name: name.clone(), ..Default::default() }); s.cfg.paired = true; s.linked = Some(Instant::now()); s.error.clear(); (s.step, s.blocked) = (None, false) });
                         hub.save();
                     }
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => return Ok(()),

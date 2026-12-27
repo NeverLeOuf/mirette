@@ -46,6 +46,8 @@ pub struct Scene {
 pub struct Config {
     pub token: String,
     pub port: u16,
+    /// Nom du PC sur le réseau local, sans « .local ». Choisi une fois pour toutes par `mdns`.
+    pub host: String,
     pub height: u32,
     pub fps: u32,
     pub mirror: bool,
@@ -70,7 +72,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), back: Back::None, glow: 0.0, scenes: [None, None, None], mic: false, quiet: false, paired: false, firewall_done: false }
+        Config { token: String::new(), port: 7443, host: String::new(), height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), back: Back::None, glow: 0.0, scenes: [None, None, None], mic: false, quiet: false, paired: false, firewall_done: false }
     }
 }
 impl Config {
@@ -155,8 +157,26 @@ pub enum V4l {
     Ready(String),
 }
 
+/// Où en est le téléphone avant que la liaison soit faite.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub enum Step {
+    /// Il a joint le PC : même réseau, pare-feu ouvert.
+    Found,
+    /// L'avertissement est passé, la page est affichée.
+    Page,
+    /// Il a envoyé son offre, la vidéo s'établit.
+    Link,
+}
+
 pub struct State {
     pub cfg: Config,
+    /// Port réellement ouvert, voisin de celui des réglages si un autre programme l'occupe.
+    pub port: u16,
+    pub step: Option<(Step, Instant)>,
+    /// Première offre d'une série restée sans liaison.
+    pub tried: Option<Instant>,
+    /// Le téléphone a joint la page mais la vidéo n'a pas pu passer.
+    pub blocked: bool,
     pub phone: Option<Info>,
     pub lens: Lens,
     pub stats: Stats,
@@ -245,7 +265,7 @@ impl Hub {
     }
     fn with(cfg: Config) -> Arc<Hub> {
         Arc::new(Hub {
-            st: Mutex::new(State { cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
+            st: Mutex::new(State { port: cfg.port, step: None, tried: None, blocked: false, cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
             latest: Mutex::new(None),
             fresh: Condvar::new(),
             phone_tx: Mutex::new(None),
@@ -353,6 +373,21 @@ impl Hub {
 }
 
 impl State {
+    /// Étape du téléphone. Oubliée au bout de deux minutes, s'il est reparti.
+    pub fn step(&self) -> Option<Step> {
+        self.step.filter(|(_, t)| t.elapsed() < Duration::from_secs(120)).map(|s| s.0)
+    }
+    pub fn reach(&mut self, n: Step) {
+        // Le téléphone recommence toutes les dix secondes environ : une offre de plus veut dire que la vidéo ne passe pas.
+        if n == Step::Link {
+            let again = self.step.is_some_and(|(s, t)| s == Step::Link && t.elapsed() < Duration::from_secs(15));
+            let first = self.tried.filter(|_| again).unwrap_or_else(Instant::now);
+            self.tried = Some(first);
+            self.blocked |= first.elapsed() > Duration::from_secs(8);
+        }
+        // La page se recharge parfois pendant la connexion : on n'affiche pas de recul immédiat.
+        if self.step.is_none_or(|(s, t)| n >= s || t.elapsed() > Duration::from_secs(3)) { self.step = Some((n, Instant::now())) }
+    }
     /// Retard total estimé, du capteur à l'application, hors capteur lui-même.
     pub fn delay(&self) -> f32 {
         self.stats.pc_ms + self.stats.rtt_ms / 2.0 + self.phone.as_ref().map_or(0.0, |p| p.encode_ms)
@@ -400,4 +435,22 @@ fn idle(w: u32, h: u32) -> Arc<Vec<u8>> {
         crate::yuy2::scale(&src, 1280, 720, crate::yuy2::Crop::full(1280, 720), false, &mut dst, w, h);
         Arc::new(dst)
     }).clone()
+}
+
+#[cfg(test)]
+mod etapes {
+    use super::*;
+    #[test]
+    fn video_bloquee() {
+        let hub = Hub::for_test();
+        let ago = |s| Instant::now() - Duration::from_secs(s);
+        let offer = |tried, last| { let mut s = hub.get(); (s.blocked, s.tried, s.step) = (false, Some(ago(tried)), Some((Step::Link, ago(last)))); s.reach(Step::Link); s.blocked };
+        assert!(!offer(1, 1), "deux offres rapprochées : rien d'anormal");
+        assert!(offer(10, 9), "toujours rien après dix secondes");
+        assert!(!offer(3600, 3600), "un essai abandonné il y a longtemps ne compte pas");
+        // La page rechargée ne fait pas reculer l'affichage tout de suite.
+        let mut s = hub.get();
+        s.reach(Step::Page);
+        assert_eq!(s.step(), Some(Step::Link));
+    }
 }
