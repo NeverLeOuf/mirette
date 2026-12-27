@@ -163,7 +163,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
     let mut low = false;
     // Dernier paquet reçu. `hurry` : une image clé ferait gagner du temps, mais on montre ce qui vient.
     let (mut heard, mut hurry) = (Instant::now(), false);
-    let mut old_quiet = false;
+    let (mut old_quiet, mut cut) = (false, false);
     // Images reçues qui attendent leur tour.
     let mut pace = Pace::default();
     let mut queue: VecDeque<(Instant, Vec<u8>, Instant, Turn)> = VecDeque::new();
@@ -195,7 +195,9 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                             s.cfg.paired = true; s.linked = Some(Instant::now()); s.error.clear() });
                         hub.save();
                     }
-                    Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => return Ok(heard.elapsed()),
+                    // Cet état peut se rétablir seul : la liaison garde son sursis.
+                    Event::IceConnectionStateChange(st) => cut = st == IceConnectionState::Disconnected,
+                    Event::Closed => return Ok(heard.elapsed()),
                     Event::MediaAdded(m) => if m.kind == MediaKind::Video { mid = Some(m.mid) },
                     Event::ChannelOpen(c, _) => {
                         chan = Some(c);
@@ -295,6 +297,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
             let at = Instant::now().checked_sub(heard.elapsed()).unwrap_or(born);
             hub.update(|s| s.link = if quiet { Link::Quiet(at) } else { Link::Live });
         }
+        if cut && heard.elapsed() > GRACE { return Ok(heard.elapsed()) }
         // Figée trop longtemps, l'image ferait croire que tout va bien.
         if quiet && heard.elapsed() > GRACE && hub.latest().is_some() { hub.clear() }
         let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(250));
