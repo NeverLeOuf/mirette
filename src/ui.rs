@@ -413,11 +413,11 @@ impl App {
 
         let p = ui.painter().clone();
         let frame = hub.latest();
-        let (paused, info, apps, used, cfg, lens, view, mic, cropped, advice) = { let s = hub.get(); (s.paused, s.phone.clone().unwrap_or_default(), s.apps.clone(), s.in_use(), s.cfg.clone(), s.lens, if s.cfg.auto { s.view } else { (s.cfg.zoom, s.cfg.pan) }, s.mic_wanted(), s.cropped, s.advice()) };
+        let (paused, info, apps, used, cfg, lens, view, mic, cropped, advice, waiting) = { let s = hub.get(); (s.paused, s.phone.clone().unwrap_or_default(), s.apps.clone(), s.in_use(), s.cfg.clone(), s.lens, if s.cfg.auto { s.view } else { (s.cfg.zoom, s.cfg.pan) }, s.mic_wanted(), s.cropped, s.advice(), s.waiting()) };
         self.header(ui, Rect::from_min_size(main.min, vec2(main.width(), top - 12.0)), &info);
 
         // Image telle que les applications la reçoivent. Trop ancienne, elle se voile : ce n'est plus du direct.
-        let stale = frame.as_ref().is_some_and(|f| f.at.elapsed() > Duration::from_millis(1500));
+        let stale = frame.as_ref().is_some_and(|f| f.at.elapsed() > Duration::from_millis(1500)) && !waiting;
         let shown = frame.is_some() && !paused;
         if let Some(f) = frame.filter(|_| shown) { self.screen.paint(&p, v, f, 20.0) }
         if !shown || stale {
@@ -481,7 +481,7 @@ impl App {
             p.rect_stroke(Rect::from_min_size(m.min + vec2(x as f32, c.y as f32) * k, vec2(c.w as f32, c.h as f32) * k), 4, Stroke::new(2.0, VISEUR), StrokeKind::Inside);
             free = m.left() - 12.0;
         }
-        if let Some(t) = advice.filter(|_| shown && !stale) {
+        if let Some(t) = if waiting { Some("Reconnexion…") } else { advice }.filter(|_| shown && !stale) {
             let wrap = (free - sx - 60.0).max(120.0);
             let g = p.layout(t.into(), semi(14.0), TEXTE, wrap);
             let size = g.size() + vec2(58.0, 20.0);

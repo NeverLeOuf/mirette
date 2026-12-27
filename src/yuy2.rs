@@ -48,22 +48,12 @@ impl Turn {
     }
 }
 
-/// Partage les lignes d'une image entre plusieurs fils. `f` reçoit le numéro de la première ligne de sa part.
-fn bands(out: &mut [u8], line: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
-    let rows = out.len() / line.max(1);
-    let n = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
-    // Une petite image va plus vite seule.
-    if n == 1 || rows * line < 1 << 20 { return f(0, out) }
-    let part = rows.div_ceil(n);
-    std::thread::scope(|s| for (i, p) in out.chunks_mut(part * line).enumerate() { let f = &f; s.spawn(move || f(i * part, p)); });
-}
-
 /// Redresse une image, puis la retourne en miroir si besoin.
 pub fn turn(src: &[u8], w: u32, h: u32, t: Turn, mirror: bool) -> (Vec<u8>, u32, u32) {
     let (dw, dh) = t.size((w, h));
     let dw = dw & !1;
     let (stride, line) = (w as usize * 2, dw as usize * 2);
-    let mut out = crate::hub::buffer(line * dh as usize);
+    let mut out = vec![0u8; line * dh as usize];
     // Position dans le capteur du point (0, 0) de l'image droite, et pas pour avancer d'une colonne ou d'une ligne.
     let (w, h) = (w as isize, h as isize);
     let (mut x0, mut y0, mut dx, dy) = match t {
@@ -75,8 +65,8 @@ pub fn turn(src: &[u8], w: u32, h: u32, t: Turn, mirror: bool) -> (Vec<u8>, u32,
     if mirror { (x0, y0) = (x0 + dx.0 * (dw as isize - 1), y0 + dx.1 * (dw as isize - 1)); dx = (-dx.0, -dx.1) }
     // Par bandes de colonnes : une image tournée d'un quart se lit en travers de la mémoire.
     const BAND: usize = 32;
-    bands(&mut out, line, |first, part| for band in (0..dw as usize).step_by(BAND) {
-        for (row, y) in part.chunks_exact_mut(line).zip(first..) {
+    for band in (0..dw as usize).step_by(BAND) {
+        for (y, row) in out.chunks_exact_mut(line).enumerate() {
             let (mut x, mut yy) = (x0 + dx.0 * band as isize + dy.0 * y as isize, y0 + dx.1 * band as isize + dy.1 * y as isize);
             let end = (band + BAND).min(dw as usize) * 2;
             for q in row[band * 2..end].chunks_exact_mut(4) {
@@ -88,19 +78,18 @@ pub fn turn(src: &[u8], w: u32, h: u32, t: Turn, mirror: bool) -> (Vec<u8>, u32,
                 yy += dx.1 * 2;
             }
         }
-    });
+    }
     (out, dw, dh)
 }
 
 /// Bilinéaire sur la luminance, au plus proche sur la couleur. Garde les proportions, bandes noires autour.
 pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8], dw: u32, dh: u32) {
-    let black = |d: &mut [u8]| for p in d.chunks_exact_mut(4) { p.copy_from_slice(&[16, 128, 16, 128]) };
+    for p in dst.chunks_exact_mut(4) { p.copy_from_slice(&[16, 128, 16, 128]) }
     let stride = sw as usize * 2;
-    if c.w < 2 || c.h < 2 || c.x + c.w > sw || c.y + c.h > sh || src.len() < stride * sh as usize || dst.len() < (dw * dh * 2) as usize { return black(dst) }
+    if c.w < 2 || c.h < 2 || c.x + c.w > sw || c.y + c.h > sh || src.len() < stride * sh as usize || dst.len() < (dw * dh * 2) as usize { return }
     let k = (dw as f32 / c.w as f32).min(dh as f32 / c.h as f32);
     let (tw, th) = ((((c.w as f32 * k).round() as u32).min(dw) & !1).max(2), ((c.h as f32 * k).round() as u32).clamp(1, dh));
     let (ox, oy) = (((dw - tw) / 2 & !1) as usize, ((dh - th) / 2) as usize);
-    if (tw, th) != (dw, dh) { black(dst) }
     // Même taille : rien à calculer.
     if !mirror && (tw, th) == (c.w, c.h) && c.x % 2 == 0 {
         for y in 0..th as usize {
@@ -116,13 +105,12 @@ pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8]
         ((c.x + f as u32) as usize, (f.fract() * 256.0) as u32)
     }).collect();
     let last = (c.x + c.w - 1) as usize;
-    let rows = &mut dst[oy * dw as usize * 2..][..(th * dw * 2) as usize];
-    bands(rows, dw as usize * 2, |first, part| for (row, y) in part.chunks_exact_mut(dw as usize * 2).zip(first..) {
+    for y in 0..th as usize {
         let f = ((y as f32 + 0.5) * c.h as f32 / th as f32 - 0.5).clamp(0.0, (c.h - 1) as f32);
         let (y0, wy) = (c.y as usize + f as usize, (f.fract() * 256.0) as u32);
         let y1 = (y0 + 1).min((c.y + c.h - 1) as usize);
         let (a, b) = (&src[y0 * stride..][..stride], &src[y1 * stride..][..stride]);
-        let row = &mut row[ox * 2..][..tw as usize * 2];
+        let row = &mut dst[((y + oy) * dw as usize + ox) * 2..][..tw as usize * 2];
         let luma = |(x, wx): (usize, u32)| {
             let n = (x + 1).min(last);
             let l = |r: &[u8]| r[x * 2] as u32 * (256 - wx) + r[n * 2] as u32 * wx;
@@ -132,7 +120,7 @@ pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8]
             let u = (x[0].0 & !1) * 2;
             q.copy_from_slice(&[luma(x[0]), a[u + 1], luma(x[1]), a[u + 3]]);
         }
-    });
+    }
 }
 
 /// Lumière, contraste, couleurs et chaleur : une table par composante, rien si tout est à zéro.
@@ -155,21 +143,12 @@ pub fn adjust(data: &mut [u8], k: Look, full: bool) {
 }
 
 /// La carte graphique sort du NV12 (le pilote AMD refuse YUY2) ; les applications préfèrent YUY2.
-pub fn from_nv12(luma: &[u8], ls: usize, chroma: &[u8], cs: usize, w: usize, out: &mut [u8]) {
+pub fn from_nv12(luma: &[u8], ls: usize, chroma: &[u8], cs: usize, w: usize, h: usize, out: &mut Vec<u8>) {
+    out.resize(w * h * 2, 0);
     for ((row, l), y) in out.chunks_exact_mut(w * 2).zip(luma.chunks(ls)).zip(0..) {
         let Some(c) = chroma.get(y / 2 * cs..) else { return };
         for ((o, l), c) in row.chunks_exact_mut(4).zip(l.chunks_exact(2)).zip(c.chunks_exact(2)) {
             o.copy_from_slice(&[l[0], c[0], l[1], c[1]]);
-        }
-    }
-}
-
-/// Même chose depuis le format du décodeur par processeur, où les deux couleurs sont séparées.
-pub fn from_i420(luma: &[u8], ls: usize, u: (&[u8], usize), v: (&[u8], usize), w: usize, out: &mut [u8]) {
-    for ((row, l), y) in out.chunks_exact_mut(w * 2).zip(luma.chunks(ls)).zip(0..) {
-        let (Some(a), Some(b)) = (u.0.get(y / 2 * u.1..), v.0.get(y / 2 * v.1..)) else { return };
-        for (((o, l), a), b) in row.chunks_exact_mut(4).zip(l.chunks_exact(2)).zip(a).zip(b) {
-            o.copy_from_slice(&[l[0], *a, l[1], *b]);
         }
     }
 }

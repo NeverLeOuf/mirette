@@ -1,8 +1,8 @@
 //! Décodage : la carte graphique si possible, le processeur sinon. Rien n'est mis en attente.
-use crate::{follow::View, hub::{self, Frame, Framing, Hub}, yuy2::{self, Crop, Turn}};
+use crate::{follow::View, hub::{Frame, Framing, Hub}, yuy2::{self, Crop, Turn}};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
-use gstreamer_video::{VideoCropMeta, VideoFormat, prelude::*};
+use gstreamer_video::{VideoCropMeta, prelude::*};
 use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Instant};
 
 /// Images confiées au décodeur : horodatage, heure d'arrivée, sens.
@@ -51,7 +51,7 @@ impl Decoder {
         let desc = if hw {
             format!("{head} ! {va} name=dec ! vapostproc name=post ! capsfilter name=size ! {tail}")
         } else {
-            format!("{head} ! {sw} ! videoconvertscale n-threads=2 ! video/x-raw,format={{I420,NV12,YUY2}} ! {tail}")
+            format!("{head} ! {sw} ! videoconvertscale n-threads=2 ! video/x-raw,format=YUY2 ! {tail}")
         };
         let pipe = gst::parse::launch(&desc).map_err(|e| e.to_string())?.downcast::<gst::Pipeline>().unwrap();
         let src = pipe.by_name("in").unwrap().downcast::<AppSrc>().unwrap();
@@ -161,31 +161,22 @@ fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant, Turn)>>, sample: &
     let (w, h) = (info.width(), info.height());
     let line = w as usize * 2;
     let stride = |p: usize| frame.plane_stride()[p] as usize;
-    let plane = |p: u32| frame.plane_data(p).ok();
-    let mut data = hub::buffer(line * h as usize);
-    match info.format() {
-        VideoFormat::Nv12 => yuy2::from_nv12(plane(0)?, stride(0), plane(1)?, stride(1), w as usize, &mut data),
-        VideoFormat::I420 => yuy2::from_i420(plane(0)?, stride(0), (plane(1)?, stride(1)), (plane(2)?, stride(2)), w as usize, &mut data),
-        _ => for (o, r) in data.chunks_exact_mut(line).zip(plane(0)?.chunks(stride(0))) { o.copy_from_slice(r.get(..line)?) }
+    let mut data = Vec::with_capacity(line * h as usize);
+    if info.format() == gstreamer_video::VideoFormat::Nv12 {
+        yuy2::from_nv12(frame.plane_data(0).ok()?, stride(0), frame.plane_data(1).ok()?, stride(1), w as usize, h as usize, &mut data);
+    } else {
+        for r in frame.plane_data(0).ok()?.chunks(stride(0)).take(h as usize) { data.extend_from_slice(r.get(..line)?) }
     }
+    if data.len() != line * h as usize { return None }
     let (mut w, mut h) = (w, h);
     let t = way(pending, buf.pts());
-    if t != Turn::None {
-        let (o, ow, oh) = yuy2::turn(&data, w, h, t, hw && target(hub).2);
-        hub::give_back(std::mem::replace(&mut data, o));
-        (w, h) = (ow, oh);
-    }
+    if t != Turn::None { (data, w, h) = yuy2::turn(&data, w, h, t, hw && target(hub).2) }
     if !hw {
         hub.get().stats.size = (w, h);
         let ((ow, oh), _, mirror) = target(hub);
-        let c = crop(hub, w, h);
-        // Rien à découper : l'image est déjà la bonne.
-        if mirror || (w, h) != (ow, oh) || c != Crop::full(w, h) {
-            let mut out = hub::buffer((ow * oh * 2) as usize);
-            yuy2::scale(&data, w, h, c, mirror, &mut out, ow, oh);
-            hub::give_back(std::mem::replace(&mut data, out));
-            (w, h) = (ow, oh);
-        }
+        let mut out = vec![0; (ow * oh * 2) as usize];
+        yuy2::scale(&data, w, h, crop(hub, w, h), mirror, &mut out, ow, oh);
+        (data, w, h) = (out, ow, oh);
     }
     // Certains téléphones filment en « pleine échelle » ; les applications attendent l'échelle vidéo.
     let full = info.colorimetry().range() == gstreamer_video::VideoColorRange::Range0_255;

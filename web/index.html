@@ -118,7 +118,7 @@ const key = hash || store.get('cle') || '';
 
 let want = { live: true, cam: '', w: 1920, h: 1080, fps: 30, zoom: null, ev: 0, torch: false, lock: false, mic: false, listen: false, kbps: 11000, paused: false, auto: false };
 let micSender, micTrack, micBusy = false, micAsked = false, micErr = '';
-let pc, chan, sender, stream, track, open = '', revive, cams = [], lock, battery, started = false, retry = 0, timer, lastErr = '', encodeMs = 0, limit = '', sent = '';
+let pc, chan, sender, stream, track, open = '', revive, cams = [], lock, battery, started = false, retry = 0, timer, lastErr = '', encodeMs = null, limit = '', sent = '';
 
 const name = () => {
   const u = navigator.userAgent;
@@ -138,19 +138,43 @@ function state(text, live) {
   $('etat').className = $('cadre').className = $('noir').lastElementChild.className = live || '';
 }
 
-/* Figer netteté, lumière et couleurs : chaque navigateur n'offre qu'une partie de ces réglages. */
+/* Réglages de l'optique : chaque navigateur n'en offre qu'une partie. Un appel à applyConstraints efface tout ce que le
+   précédent avait demandé : on envoie donc toujours l'état complet, en une fois. */
 const LOCKS = [['focusMode', 'focusDistance'], ['exposureMode', 'exposureTime'], ['whiteBalanceMode', 'colorTemperature']];
-const hold = (c, k) => c[k]?.includes('continuous') && ['none', 'manual'].find(m => c[k].includes(m));
-async function freeze(on) {
-  const c = track.getCapabilities?.() || {}, s = track.getSettings?.() || {};
-  for (const [k, value] of LOCKS) {
-    const mode = hold(c, k);
-    if (!mode) continue;
-    const set = { [k]: on ? mode : 'continuous' };
-    if (on && mode === 'manual' && s[value] != null) set[value] = s[value]; // garder la valeur du moment
-    await track.applyConstraints({ advanced: [set] }).catch(() => {});
+const hold = (c, k) => c[k]?.includes?.('continuous') && ['none', 'manual'].find(m => c[k].includes(m));
+const within = (r, v) => Math.min(r.max, Math.max(r.min, v));
+let frozen = null;
+function wished(c) {
+  const a = {};
+  if (c.zoom && want.zoom != null) a.zoom = within(c.zoom, want.zoom);
+  if (c.torch) a.torch = !!want.torch;
+  if (!want.lock) frozen = null;
+  else if (!frozen) { // les valeurs du moment, celles qu'il faut garder
+    const s = track.getSettings?.() || {};
+    frozen = {};
+    for (const [k, value] of LOCKS) {
+      const mode = hold(c, k);
+      if (!mode) continue;
+      frozen[k] = mode;
+      if (mode === 'manual' && s[value] != null) frozen[value] = s[value];
+    }
   }
+  for (const [k] of LOCKS) if (hold(c, k)) a[k] = 'continuous';
+  Object.assign(a, frozen);
+  if (c.exposureCompensation && a.exposureMode !== 'manual') a.exposureCompensation = within(c.exposureCompensation, want.ev || 0);
+  return a;
 }
+async function tune() {
+  // Rien à régler : on ne touche pas à la caméra.
+  if (!applied.optic && want.zoom == null && !want.torch && !want.ev && !want.lock) return;
+  const a = wished(track.getCapabilities?.() || {}), sig = JSON.stringify(a);
+  if (sig === applied.optic) return;
+  applied.optic = sig;
+  // La taille en fait partie, sinon elle serait oubliée. Chromium refuse ce mélange, mais garde la taille de lui-même.
+  try { await track.applyConstraints({ ...size(), advanced: [a] }); }
+  catch { await track.applyConstraints({ advanced: [a] }).catch(e => console.warn(e)); }
+}
+const size = () => ({ width: { ideal: want.w }, height: { ideal: want.h }, frameRate: { ideal: want.fps, max: want.fps } });
 
 function say() {
   if (!chan || chan.readyState !== 'open') return;
@@ -172,13 +196,12 @@ function short(label, i, front, known, n) {
 }
 
 /* Caméra ---------------------------------------------------------------- */
-function close() { stream?.getTracks().forEach(t => t.stop()); stream = track = null; open = ''; $('vue').srcObject = null; }
+function close() { stream?.getTracks().forEach(t => t.stop()); stream = track = null; open = ''; $('vue').srcObject = null; frozen = null; }
 
 async function camera() {
-  const size = { width: { ideal: want.w }, height: { ideal: want.h }, frameRate: { ideal: want.fps, max: want.fps } };
   const pick = want.cam && cams.some(c => c.id === want.cam) ? { deviceId: { exact: want.cam } } : { facingMode: 'environment' };
   close(); // beaucoup de téléphones refusent deux objectifs à la fois
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...pick, ...size } });
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...pick, ...size() } });
   track = stream.getVideoTracks()[0];
   track.contentHint = 'motion';
   open = track.getSettings().deviceId || want.cam || '?';
@@ -218,12 +241,8 @@ async function apply() {
         await rate();
       }
       if (track) {
-        const c = track.getCapabilities?.() || {}, a = {};
-        if (c.zoom && want.zoom != null && applied.zoom !== want.zoom) a.zoom = applied.zoom = Math.min(c.zoom.max, Math.max(c.zoom.min, want.zoom));
-        if (c.exposureCompensation && applied.ev !== want.ev && (want.ev || applied.ev)) { a.exposureCompensation = applied.ev = want.ev; a.exposureMode = 'continuous'; }
-        if (c.torch && !!applied.torch !== want.torch) a.torch = applied.torch = want.torch;
-        for (const [k, v] of Object.entries(a)) if (k !== 'exposureMode') await track.applyConstraints({ advanced: [{ [k]: v }] }).catch(() => {});
-        if (!!applied.lock !== !!want.lock) await freeze(applied.lock = !!want.lock);
+        const c = track.getCapabilities?.() || {};
+        await tune();
         $('lampe').hidden = !c.torch;
         $('lampe').setAttribute('aria-pressed', !!want.torch);
       }
@@ -289,7 +308,7 @@ function show() {
   $('pause').setAttribute('aria-pressed', !!want.paused); $('suivre').setAttribute('aria-pressed', !!want.auto);
   $('mesure').textContent = up && track ? sent : '';
   lenses(); vigil();
-  if (!up) state('Connexion…'); else if (probing) state('Le Wi-Fi a calé, ça revient…'); else if (lastErr) state(lastErr); else if (micTrack) state(want.used ? 'En direct avec le micro' : 'Micro écouté', 'direct'); else if (want.paused) state('En pause'); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
+  if (!up) state(link ? 'Reconnexion…' : 'Connexion…'); else if (probing) state('Reconnexion…'); else if (lastErr) state(lastErr); else if (micTrack) state(want.used ? 'En direct avec le micro' : 'Micro écouté', 'direct'); else if (want.paused) state('En pause'); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
 }
 
 /* Liaison --------------------------------------------------------------- */
@@ -363,7 +382,7 @@ async function probe(me) {
 setInterval(async () => {
   if (!document.hidden && started) awake();
   if (chan?.readyState !== 'open' || !sender) return;
-  try { (await sender.getStats()).forEach(s => { if (s.type === 'outbound-rtp' && s.framesEncoded) { const t = s.totalEncodeTime, n = s.framesEncoded, p = connect.p || { t: 0, n: 0 }; if (n > p.n) encodeMs = (t - p.t) / (n - p.n) * 1000; connect.p = { t, n };
+  try { (await sender.getStats()).forEach(s => { if (s.type === 'outbound-rtp' && s.framesEncoded) { const t = s.totalEncodeTime, n = s.framesEncoded, p = connect.p || { t: 0, n: 0 }; if (t >= 0 && n > p.n) encodeMs = (t - p.t) / (n - p.n) * 1000; connect.p = { t, n };
     limit = /bandwidth|cpu/.test(s.qualityLimitationReason) ? s.qualityLimitationReason : '';
     const h = Math.min(s.frameWidth, s.frameHeight); sent = h ? (h > 2000 ? '4K' : h + 'p') + (s.framesPerSecond ? '  ' + Math.round(s.framesPerSecond) + ' i/s' : '') : ''; } }); } catch {}
   check(); show(); say();
@@ -406,6 +425,8 @@ $('tourner').onclick = () => {
 /* Le PC garde le dernier mot : on lui demande, il renvoie l'état complet. */
 const ask = o => { if (chan?.readyState === 'open') chan.send(JSON.stringify({ ask: o })); };
 
+// Page fermée pour de bon : le PC n'a pas à attendre notre retour.
+addEventListener('pagehide', e => { if (!e.persisted) try { chan.send('{"bye":true}'); } catch {} });
 document.addEventListener('visibilitychange', () => { if (!started) return; if (document.hidden) say(); else {
   // Retour au premier plan : caméra et liaison ont pu mourir pendant la veille, on n'attend pas de s'en apercevoir.
   awake();
