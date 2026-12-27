@@ -1,6 +1,6 @@
 //! La fenêtre : l'image d'abord, les commandes dessous.
-use crate::{cam_v4l, fond::{self, Back}, hub::{self, Framing, Hub, Info, LOOKS, Look, State, V4l}, net, screen::Screen, theme, yuy2};
-use egui::{Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use crate::{cam_v4l, fond::{self, Back}, hub::{self, Framing, Hub, Info, LOOKS, Look, State, V4l}, motion::{self, FADE, LARGE, SLIDE, TOUCH, fade, spring}, net, screen::Screen, theme, yuy2};
+use egui::{Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Id, pos2, vec2};
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 
@@ -14,6 +14,10 @@ const DOUX: Color32 = c(theme::DOUX);
 const VISEUR: Color32 = c(theme::VISEUR);
 const ENCRE: Color32 = c(theme::ENCRE);
 const DIRECT: Color32 = c(theme::DIRECT);
+const FIN: Color32 = c(theme::FIN);
+use theme::{CARTE, COMMANDE, GRAND};
+/// Largeur du panneau, et l'écart avec l'image.
+const PANEL: (f32, f32) = (312.0, 16.0);
 
 mod ic {
     pub const TRASH: &str = "\u{e4a6}";
@@ -96,6 +100,7 @@ pub fn run(hub: Arc<Hub>) -> Result<(), String> {
             s.interaction.selectable_labels = false;
         });
         *h.egui.lock().unwrap() = Some(cc.egui_ctx.clone());
+        { let h = h.clone(); std::thread::spawn(move || { motion::read_preference(); h.repaint() }); }
         let fw = { let s = h.get(); (!s.cfg.paired && !s.cfg.firewall_done).then_some(s.cfg.port) }.and_then(net::firewall);
         let (panel, tab) = { let s = h.get(); (s.cfg.panel, TABS.get(s.cfg.tab as usize).map_or(Tab::Image, |t| t.0)) };
         Ok(Box::new(App {
@@ -115,75 +120,89 @@ fn focus_ring(ui: &Ui, r: &Response, rect: Rect, radius: u8) {
     if r.has_focus() { ui.painter().rect_stroke(rect.expand(3.0), radius + 3, Stroke::new(2.0, VISEUR), StrokeKind::Outside); }
 }
 
-/// Pastille ronde et son nom dessous. Pleine et jaune quand elle est active.
-fn tool(ui: &mut Ui, rect: Rect, glyph: &str, label: &str, on: bool) -> bool {
+/// Une commande enfoncée se tasse de 3 %.
+fn press(ui: &Ui, r: &Response, rect: Rect) -> Rect {
+    let k = 1.0 - 0.03 * fade(ui.ctx(), r.id.with("appui"), r.is_pointer_button_down_on(), TOUCH);
+    Rect::from_center_size(rect.center(), rect.size() * k)
+}
+
+/// Pastille ronde et son nom dessous. Active, son dessin prend la couleur `tint`.
+fn tool(ui: &mut Ui, rect: Rect, glyph: &str, label: &str, on: bool, tint: Color32) -> bool {
     let r = ui.interact(rect, ui.scope_id().with(label), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
-    let hov = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.12);
-    let lit = ui.ctx().animate_bool_with_time(r.id.with("on"), on, 0.16);
-    let c = rect.center_top() + vec2(0.0, 25.0);
-    ui.painter().circle_filled(c, 24.0, PLAN.lerp_to_gamma(LEVE, hov).lerp_to_gamma(VISEUR, lit));
-    ui.painter().text(c, Align2::CENTER_CENTER, glyph, icon(23.0), TEXTE.lerp_to_gamma(ENCRE, lit));
+    let hov = fade(ui.ctx(), r.id, r.hovered(), TOUCH);
+    let lit = fade(ui.ctx(), r.id.with("on"), on, FADE);
+    let disc = press(ui, &r, Rect::from_center_size(rect.center_top() + vec2(0.0, 24.0), vec2(48.0, 48.0)));
+    let c = disc.center();
+    ui.painter().circle_filled(c, disc.width() / 2.0, PLAN.lerp_to_gamma(LEVE, hov).lerp_to_gamma(HAUT, lit));
+    ui.painter().text(c, Align2::CENTER_CENTER, glyph, icon(23.0), TEXTE.lerp_to_gamma(tint, lit));
     ui.painter().text(rect.center_bottom(), Align2::CENTER_BOTTOM, label, body(13.0), DOUX.lerp_to_gamma(TEXTE, hov.max(lit)));
     if r.has_focus() { ui.painter().circle_stroke(c, 28.0, Stroke::new(2.0, VISEUR)); }
     r.clicked()
 }
 
-/// Le grand bouton est aussi le voyant : jaune en aperçu, rouge quand on te voit, creux en pause.
-fn shutter(ui: &mut Ui, c: Pos2, paused: bool, used: bool) -> bool {
+/// Le grand bouton est aussi le voyant : jaune en aperçu, rouge quand on te voit, creux en pause. `red` suit le viseur qui se referme.
+fn shutter(ui: &mut Ui, c: Pos2, paused: bool, red: f32) -> bool {
     let r = ui.interact(Rect::from_center_size(c, vec2(76.0, 76.0)), ui.scope_id().with("pause"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if paused { "Reprendre (Espace)" } else { "Pause (Espace)" });
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, paused, if paused { "Reprendre" } else { "Pause" }));
-    let red = ui.ctx().animate_bool_with_time(r.id.with("vu"), used, 0.25);
-    let off = ui.ctx().animate_bool_with_time(r.id.with("off"), paused, 0.2);
-    let press = ui.ctx().animate_bool_with_time(r.id, r.is_pointer_button_down_on(), 0.08);
-    let hov = ui.ctx().animate_bool_with_time(r.id.with("sur"), r.hovered(), 0.12);
+    let off = fade(ui.ctx(), r.id.with("off"), paused, FADE);
+    let hov = fade(ui.ctx(), r.id.with("sur"), r.hovered(), TOUCH);
     ui.painter().circle_stroke(c, 35.0, Stroke::new(3.5, if r.has_focus() { VISEUR } else { TEXTE }));
     let fill = VISEUR.lerp_to_gamma(DIRECT, red).lerp_to_gamma(LEVE, off).lerp_to_gamma(Color32::WHITE, hov * 0.12);
-    ui.painter().circle_filled(c, 29.0 - press * 2.5, fill);
-    let ink = ENCRE.lerp_to_gamma(TEXTE, off);
-    if paused { ui.painter().add(Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(12.0, 0.0), c + vec2(-7.0, 11.0)], ink, Stroke::new(2.0, ink))); }
-    else { for x in [-7.0, 7.0] { ui.painter().rect_filled(Rect::from_center_size(c + vec2(x, 0.0), vec2(6.0, 23.0)), 3, ink); } }
+    ui.painter().circle_filled(c, press(ui, &r, Rect::from_center_size(c, vec2(58.0, 58.0))).width() / 2.0, fill);
+    // Les deux dessins se relaient au centre : l'un finit de partir quand l'autre arrive.
+    let (go, stop) = ((off * 2.0 - 1.0).max(0.0), (1.0 - off * 2.0).max(0.0));
+    if go > 0.0 { let ink = TEXTE.gamma_multiply(go); ui.painter().add(Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(12.0, 0.0), c + vec2(-7.0, 11.0)], ink, Stroke::new(2.0, ink))); }
+    if stop > 0.0 { for x in [-7.0, 7.0] { ui.painter().rect_filled(Rect::from_center_size(c + vec2(x, 0.0), vec2(6.0, 23.0)), 3, ENCRE.gamma_multiply(stop)); } }
     r.clicked()
 }
 
 fn button(ui: &mut Ui, rect: Rect, label: &str, main: bool) -> bool {
     let r = ui.interact(rect, ui.scope_id().with((label, "b")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let hov = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.1);
+    let hov = fade(ui.ctx(), r.id, r.hovered(), TOUCH);
     let bg = if main { VISEUR.lerp_to_gamma(Color32::WHITE, hov * 0.25) } else { LEVE.lerp_to_gamma(HAUT, hov) };
-    ui.painter().rect_filled(rect, 12, bg);
+    ui.painter().rect_filled(press(ui, &r, rect), COMMANDE, bg);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, semi(15.0), if main { ENCRE } else { TEXTE });
-    focus_ring(ui, &r, rect, 12);
+    focus_ring(ui, &r, rect, COMMANDE);
     r.clicked()
 }
 
-/// Case d'une scène : son nom si elle est enregistrée, cerclée si c'est la vue actuelle.
+/// Case d'une scène : son nom si elle est enregistrée, pleine si c'est la vue actuelle.
 fn slot(ui: &mut Ui, rect: Rect, n: usize, name: Option<&str>, on: bool) -> Response {
     let r = ui.interact(rect, ui.scope_id().with(("scene", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let label = name.map_or(format!("Enregistrer la scène {}", n + 1), String::from);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
-    ui.painter().rect_filled(rect, 12, if name.is_some() || r.hovered() { LEVE } else { FOND });
-    if on { ui.painter().rect_stroke(rect, 12, Stroke::new(2.0, VISEUR), StrokeKind::Inside); }
-    let mut job = egui::text::LayoutJob::simple_singleline(name.unwrap_or("+").into(), semi(if name.is_some() { 14.0 } else { 16.0 }), if name.is_some() { TEXTE } else { DOUX });
+    let (hov, lit) = (fade(ui.ctx(), r.id, r.hovered(), TOUCH), fade(ui.ctx(), r.id.with("on"), on, FADE));
+    let base = if name.is_some() { LEVE } else { PLAN };
+    ui.painter().rect_filled(press(ui, &r, rect), COMMANDE, base.lerp_to_gamma(HAUT, hov * 0.5).lerp_to_gamma(TEXTE, lit));
+    if name.is_none() { ui.painter().rect_stroke(rect, COMMANDE, Stroke::new(1.0, HAUT), StrokeKind::Inside); }
+    let mut job = egui::text::LayoutJob::simple_singleline(name.unwrap_or("+").into(), semi(if name.is_some() { 14.0 } else { 16.0 }), if name.is_some() { TEXTE.lerp_to_gamma(FOND, lit) } else { DOUX });
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
     let g = ui.painter().layout_job(job);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, TEXTE);
-    focus_ring(ui, &r, rect, 12);
+    focus_ring(ui, &r, rect, COMMANDE);
     r
 }
 
-/// Choix exclusif sur une ligne.
+/// Choix exclusif sur une ligne. Les mots ne bougent pas : une seule pastille glisse dessous.
 fn choice<T: PartialEq + Copy>(ui: &mut Ui, rect: Rect, val: T, opts: &[(T, &str)]) -> Option<T> {
-    ui.painter().rect_filled(rect, 12, FOND);
-    let w = (rect.width() - 6.0) / opts.len() as f32;
+    ui.painter().rect_filled(rect, CARTE, FOND);
+    let w = (rect.width() - 8.0) / opts.len() as f32;
+    let cell = |i: f32| Rect::from_min_size(rect.min + vec2(4.0 + w * i, 4.0), vec2(w, rect.height() - 8.0));
+    let here = opts.iter().position(|o| o.0 == val);
+    if let Some(i) = here {
+        let id = ui.scope_id().with((opts[0].1, "pastille"));
+        ui.painter().rect_filled(cell(spring(ui.ctx(), id, i as f32, SLIDE)), COMMANDE, HAUT);
+    }
     let mut out = None;
     for (i, (v, label)) in opts.iter().enumerate() {
-        let r = Rect::from_min_size(rect.min + vec2(3.0 + w * i as f32, 3.0), vec2(w, rect.height() - 6.0));
-        let resp = ui.interact(r, ui.scope_id().with((label, "c", rect.min.y as i32)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let r = cell(i as f32);
+        let resp = ui.interact(r, ui.scope_id().with((label, "c", opts[0].1)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *v == val, *label));
-        if *v == val { ui.painter().rect_filled(r, 10, HAUT); } else if resp.hovered() { ui.painter().rect_filled(r, 10, PLAN); }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if *v == val { semi(14.5) } else { body(14.5) }, if *v == val { TEXTE } else { DOUX });
-        focus_ring(ui, &resp, r, 10);
+        let lit = fade(ui.ctx(), resp.id, *v == val, FADE).max(0.6 * fade(ui.ctx(), resp.id.with("sur"), resp.hovered(), TOUCH));
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, semi(14.5), DOUX.lerp_to_gamma(TEXTE, lit));
+        focus_ring(ui, &resp, r, COMMANDE);
         if resp.clicked() && *v != val { out = Some(*v) }
     }
     out
@@ -193,64 +212,102 @@ fn choice<T: PartialEq + Copy>(ui: &mut Ui, rect: Rect, val: T, opts: &[(T, &str
 fn toggle(ui: &mut Ui, rect: Rect, label: &str, on: bool) -> bool {
     let r = ui.interact(rect, ui.scope_id().with((label, "t")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
-    let k = ui.ctx().animate_bool_with_time(r.id, on, 0.14);
-    let hov = ui.ctx().animate_bool_with_time(r.id.with("sur"), r.hovered(), 0.12);
+    let k = spring(ui.ctx(), r.id, on as u8 as f32, SLIDE);
+    let lit = fade(ui.ctx(), r.id.with("on"), on, FADE);
+    let hov = fade(ui.ctx(), r.id.with("sur"), r.hovered(), TOUCH);
     let p = ui.painter();
     p.text(rect.left_center(), Align2::LEFT_CENTER, label, semi(15.0), TEXTE);
-    let s = Rect::from_min_size(pos2(rect.right() - 46.0, rect.center().y - 13.0), vec2(46.0, 26.0));
-    p.rect_filled(s, 13, HAUT.lerp_to_gamma(DOUX, hov * 0.25).lerp_to_gamma(VISEUR, k));
-    p.circle_filled(pos2(egui::lerp(s.left() + 13.0..=s.right() - 13.0, k), s.center().y), 10.0, TEXTE.lerp_to_gamma(ENCRE, k));
-    focus_ring(ui, &r, s, 13);
+    let s = Rect::from_min_size(pos2(rect.right() - 48.0, rect.center().y - 14.0), vec2(48.0, 28.0));
+    p.rect_filled(s, 14, HAUT.lerp_to_gamma(DOUX, hov * 0.25).lerp_to_gamma(TEXTE, lit));
+    p.circle_filled(pos2(egui::lerp(s.left() + 14.0..=s.right() - 14.0, k), s.center().y), 10.0, TEXTE.lerp_to_gamma(FOND, lit));
+    focus_ring(ui, &r, s, 14);
     r.clicked()
 }
 
-/// Réglage continu : le nom et la valeur sont dans la barre, le repère jaune dit où l'on est. Double-clic : retour au repos.
+/// Réglage continu, dans la langue de la bague : des graduations, un repère. Double-clic : retour au repos.
 fn bar(ui: &mut Ui, rect: Rect, name: &str, value: &str, v: f32, [lo, hi]: [f32; 2], rest: f32) -> Option<f32> {
     let r = ui.interact(rect, ui.scope_id().with((name, "s")), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
     r.widget_info(|| egui::WidgetInfo::slider(true, v as f64, name));
-    let line = rect.shrink2(vec2(5.0, 0.0));
+    let line = rect.shrink2(vec2(2.0, 0.0));
     let mut out = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()).map(|p| egui::remap_clamp(p.x, line.x_range(), lo..=hi));
     // Un cran au repos, pour le retrouver sans viser.
-    if let Some(n) = out.filter(|n| (n - rest).abs() < (hi - lo) * 0.025) { let _ = n; out = Some(rest) }
+    if out.is_some_and(|n| (n - rest).abs() < (hi - lo) * 0.025) { out = Some(rest) }
     if r.double_clicked() { out = Some(rest) }
     if r.has_focus() {
         let d = ui.input(|i| i.num_presses(Key::ArrowRight) as f32 - i.num_presses(Key::ArrowLeft) as f32);
         if d != 0.0 { out = Some((v + d * (hi - lo) / 20.0).clamp(lo, hi)) }
     }
-    let hov = ui.ctx().animate_bool_with_time(r.id, r.hovered() || r.dragged(), 0.12);
-    let at = |v: f32| egui::remap_clamp(v, lo..=hi, line.x_range());
-    let (x, zero, moved) = (at(out.unwrap_or(v)), at(rest), (out.unwrap_or(v) - rest).abs() > (hi - lo) * 0.004);
+    let hov = fade(ui.ctx(), r.id, r.hovered() || r.dragged(), TOUCH);
+    let to = egui::remap_clamp(out.unwrap_or(v), lo..=hi, 0.0..=1.0);
+    // Sous le doigt, le repère suit sans retard ; changé d'ailleurs, il glisse jusqu'à sa place.
+    let id = r.id.with("repere");
+    let k = if r.dragged() { motion::place(ui.ctx(), id, to) } else { spring(ui.ctx(), id, to, SLIDE) }.clamp(0.0, 1.0);
+    let zero = egui::remap_clamp(rest, lo..=hi, 0.0..=1.0);
+    let moved = (to - zero).abs() > 0.004;
     let p = ui.painter();
-    p.rect_filled(rect, 10, FOND);
-    if moved { p.rect_filled(Rect::from_x_y_ranges(x.min(zero)..=x.max(zero), rect.y_range()), if rest <= lo { 10 } else { 2 }, LEVE); }
-    if rest > lo { p.vline(zero, rect.bottom() - 6.0..=rect.bottom(), Stroke::new(1.5, HAUT)); }
-    p.text(rect.left_center() + vec2(13.0, 0.0), Align2::LEFT_CENTER, name, body(14.5), TEXTE);
-    p.text(rect.right_center() - vec2(13.0, 0.0), Align2::RIGHT_CENTER, value, semi(14.0), if moved { VISEUR } else { DOUX });
-    p.rect_filled(Rect::from_center_size(pos2(x, rect.center().y), vec2(3.0, rect.height() - 12.0 + hov * 6.0)), 2, if moved || hov > 0.5 { VISEUR } else { DOUX });
-    focus_ring(ui, &r, rect, 10);
+    p.text(rect.left_top() + vec2(0.0, 11.0), Align2::LEFT_CENTER, name, body(14.5), DOUX.lerp_to_gamma(TEXTE, if moved { 1.0 } else { hov }));
+    p.text(rect.right_top() + vec2(0.0, 11.0), Align2::RIGHT_CENTER, value, semi(14.0), if moved { TEXTE } else { DOUX });
+    let base = rect.bottom() - 2.0;
+    for i in 0..=40 {
+        let t = i as f32 / 40.0;
+        let lit = t >= k.min(zero) - 0.001 && t <= k.max(zero) + 0.001 && (k - zero).abs() > 0.004;
+        p.vline(egui::lerp(line.x_range(), t), base - if i % 10 == 0 { 9.0 } else { 5.0 }..=base, Stroke::new(1.5, if lit { TEXTE } else if i % 10 == 0 { FIN } else { HAUT }));
+    }
+    let x = egui::lerp(line.x_range(), k);
+    p.line_segment([pos2(x, base), pos2(x, base - 14.0 - 2.0 * hov)], Stroke::new(3.0, TEXTE.lerp_to_gamma(VISEUR, hov)));
+    focus_ring(ui, &r, rect, COMMANDE);
     out
 }
 
 /// Petite pastille de texte ; rend sa largeur et le clic.
 fn chip(ui: &mut Ui, at: Pos2, label: &str, key: &str, on: bool) -> (f32, bool) {
     let g = ui.painter().layout_no_wrap(label.into(), semi(14.0), Color32::PLACEHOLDER);
-    let rect = Rect::from_min_size(at, vec2((g.size().x + 24.0).max(36.0), 34.0));
+    let rect = Rect::from_min_size(at, vec2((g.size().x + 24.0).max(36.0), 32.0));
     let r = ui.interact(rect, ui.scope_id().with((key, "chip")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
-    ui.painter().rect_filled(rect, 17, if on { HAUT } else if r.hovered() { LEVE } else { FOND });
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, if on { VISEUR } else { TEXTE });
-    focus_ring(ui, &r, rect, 17);
+    let (lit, hov) = (fade(ui.ctx(), r.id, on, FADE), fade(ui.ctx(), r.id.with("sur"), r.hovered(), TOUCH));
+    ui.painter().rect_filled(press(ui, &r, rect), 16, FOND.lerp_to_gamma(LEVE, hov).lerp_to_gamma(HAUT, lit));
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, DOUX.lerp_to_gamma(TEXTE, lit.max(hov)));
+    focus_ring(ui, &r, rect, 16);
     (rect.width(), r.clicked())
 }
 
 /// Coins de viseur autour d'un rectangle.
-fn corners(p: &egui::Painter, r: Rect, len: f32, s: Stroke) {
+fn corners(p: &egui::Painter, r: Rect, len: f32, s: Stroke) { bracket(p, r, len * 0.35, vec2(len, len), s) }
+/// Quatre équerres d'angle `k`, longues de `arm` : à la moitié des côtés, elles se rejoignent en cadre fermé.
+fn bracket(p: &egui::Painter, r: Rect, k: f32, arm: egui::Vec2, s: Stroke) {
     for (c, dx, dy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
-        let k = len * 0.35;
-        let mut pts = vec![c + vec2(dx * len, 0.0)];
+        let mut pts = vec![c + vec2(dx * arm.x, 0.0)];
         pts.extend((0..=8).map(|i| { let a = i as f32 / 8.0 * std::f32::consts::FRAC_PI_2; c + vec2(dx * k * (1.0 - a.sin()), dy * k * (1.0 - a.cos())) }));
-        pts.push(c + vec2(0.0, dy * len));
+        pts.push(c + vec2(0.0, dy * arm.y));
         p.add(Shape::line(pts, s));
+    }
+}
+
+/// Pour ce qui change de place : parti au premier cinquième du trajet, revenu au dernier. Rien ne se croise entre les deux.
+fn apart(t: f32) -> f32 { ((2.0 * t - 1.0).abs() * 2.5 - 1.5).max(0.0) }
+
+/// Où se tient chaque chose, panneau ouvert ou fermé. Entre les deux, tout glisse d'un plan à l'autre.
+struct Plan { image: Rect, mid: Pos2, tools: Vec<Pos2>, ring: Rect, wide: bool }
+impl Plan {
+    fn new(area: Rect, open: bool, n: usize) -> Plan {
+        let main = area.with_max_x(area.right() - if open { PANEL.0 + PANEL.1 } else { 0.0 });
+        // À l'étroit, la bague de zoom passe au-dessus des boutons.
+        let wide = main.width() > 660.0;
+        let (top, dock, gap) = (56.0, if wide { 82.0 } else { 162.0 }, 16.0);
+        let room = Rect::from_min_max(main.min + vec2(0.0, top), main.max);
+        let size = vec2(16.0, 9.0) * (room.width() / 16.0).min((room.height() - dock - gap) / 9.0);
+        // L'image et ses commandes forment un bloc : la place qui reste va autour, jamais entre les deux.
+        let v = Rect::from_min_size(pos2(room.center().x - size.x / 2.0, room.top() + (room.height() - size.y - gap - dock) / 2.0), size);
+        let row = Rect::from_min_max(pos2(main.left(), v.bottom() + gap), pos2(main.right(), v.bottom() + gap + dock));
+        let (mid, bw) = (pos2(v.center().x, row.bottom() - 41.0), 68.0);
+        let tools = (0..n).map(|i| pos2(if wide { v.right().max(mid.x + 60.0 + n as f32 * bw) - (n - i) as f32 * bw } else if i < 2 { mid.x - 52.0 - (2 - i) as f32 * bw } else { mid.x + 52.0 + (i - 2) as f32 * bw }, row.bottom() - 76.0)).collect();
+        let ring = if wide { Rect::from_min_max(pos2(v.left(), row.top()), pos2(mid.x - 56.0, row.bottom())) } else { Rect::from_min_size(row.min, vec2(row.width(), 78.0)) };
+        Plan { image: v, mid, tools, ring: ring.with_max_x(ring.right().min(ring.left() + 460.0)), wide }
+    }
+    fn mix(&self, to: &Plan, t: f32) -> Plan {
+        let r = |a: Rect, b: Rect| Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t));
+        Plan { image: r(self.image, to.image), mid: self.mid.lerp(to.mid, t), tools: self.tools.iter().zip(&to.tools).map(|(a, b)| a.lerp(*b, t)).collect(), ring: r(self.ring, to.ring), wide: to.wide }
     }
 }
 
@@ -277,7 +334,9 @@ impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { FOND.to_normalized_gamma_f32() }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.hub.save(); if let Some(gl) = gl { self.screen.free(gl) } }
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "essai")]
+        if std::env::var_os("MIRETTE_CHRONO").is_some() { eprintln!("image {:.2} {}", _frame.info().cpu_usage.unwrap_or(0.0) * 1000.0, ui.ctx().data(|d| d.get_temp::<(f32, f32)>(Id::unique("panneau"))).is_some_and(|p| p.1 != 0.0) as u8) }
         let first = self.hub.get().seen.replace(Instant::now()).is_none_or(|t| t.elapsed() > Duration::from_secs(2));
         if first { self.hub.sync(false) }
         ui.ctx().request_repaint_after(Duration::from_millis(900));
@@ -285,7 +344,7 @@ impl eframe::App for App {
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0, FOND);
         let on = self.hub.get().phone.is_some();
-        if on { self.live(ui, area.shrink(18.0)) } else { self.pair(ui, area.shrink(18.0)) }
+        if on { self.live(ui, area.shrink(16.0)) } else { self.pair(ui, area.shrink(16.0)) }
         self.keys(ui, on);
         // Retenu en mémoire seulement ; l'enregistrement se fait à la fermeture.
         let (rect, max) = ui.input(|i| (i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)));
@@ -304,7 +363,28 @@ impl App {
         // Fait comme si une application regardait.
         if let Ok(app) = std::env::var("MIRETTE_DIRECT") { let mut s = self.hub.get(); s.pw_live = true; s.apps = vec![app] }
         ctx.request_repaint();
-        let after = std::env::var("MIRETTE_APRES").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0);
+        let var = |n| std::env::var(n).ok().and_then(|s| s.parse::<f32>().ok());
+        let mut after = var("MIRETTE_APRES").unwrap_or(2.0);
+        // `MIRETTE_FIGE=0.133` : à l'heure dite, le geste `MIRETTE_GESTE` part, et l'image est prise figée 133 ms plus tard.
+        if let Some(ms) = var("MIRETTE_FIGE") {
+            const STEP: f32 = 1.0 / 240.0;
+            let id = Id::unique("fige");
+            let n: i32 = ctx.data(|d| d.get_temp(id)).unwrap_or(0);
+            let ready = n > 0 || self.born.elapsed().as_secs_f32() > after;
+            after = f32::MAX;
+            if ready {
+                match std::env::var("MIRETTE_GESTE").unwrap_or_default().as_str() {
+                    "panneau" => self.panel = std::env::var("MIRETTE_REGLAGES").is_ok_and(|v| v == "-"),
+                    "direct" => { let mut s = self.hub.get(); s.pw_live = true; s.apps = vec!["Discord".into()] }
+                    "page" => self.tab = Tab::Reglages,
+                    _ => {}
+                }
+                let left = (ms / STEP).round() as i32 - n;
+                *motion::FIXED.lock().unwrap() = Some(if left > 0 { STEP } else { 0.0 });
+                ctx.data_mut(|d| { d.insert_temp(id, n + 1); });
+                if left < -3 { after = 0.0 }
+            }
+        }
         if self.born.elapsed().as_secs_f32() > after {
             self.born += Duration::from_secs(9999);
             ctx.request_screenshot(move |image| {
@@ -388,7 +468,7 @@ impl App {
         let breathe = (ui.input(|i| i.time) * 1.6).sin() as f32 * 0.5 + 0.5;
         corners(&p, q.expand(6.0 + breathe * 5.0), 40.0, Stroke::new(4.0, VISEUR));
         ui.ctx().request_repaint_after(Duration::from_millis(33));
-        p.rect_filled(q.shrink(10.0), 18, TEXTE);
+        p.rect_filled(q.shrink(10.0), GRAND, TEXTE);
         if let Some((_, n, m)) = &self.qr {
             let px = ui.ctx().pixels_per_point();
             let cell = ((q.width() - 20.0) * px / (*n as f32 + 6.0)).floor() / px;
@@ -425,7 +505,7 @@ impl App {
         }
         if let Some((name, cmds)) = self.fw.clone() {
             let r = Rect::from_min_size(pos2(x, y), vec2(col, 106.0));
-            p.rect_filled(r, 16, PLAN);
+            p.rect_filled(r, CARTE, PLAN);
             let msg = if job.1.is_empty() { format!("Le pare-feu ({name}) bloque sans doute le téléphone.") } else { job.1.clone() };
             let g = p.layout(msg, body(14.5), TEXTE, col - 32.0);
             p.galley(r.min + vec2(16.0, 14.0), g, TEXTE);
@@ -441,10 +521,10 @@ impl App {
         let r = Rect::from_min_size(pos2(x, y), vec2(g.size().x + 44.0, 36.0));
         let resp = ui.interact(r, ui.scope_id().with("copie"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Copier le lien complet");
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copier le lien"));
-        if resp.hovered() { p.rect_filled(r, 10, PLAN); }
+        if resp.hovered() { p.rect_filled(r, COMMANDE, PLAN); }
         p.text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, if done { ic::CHECK } else { ic::COPY }, icon(18.0), DOUX);
         p.galley(pos2(r.left() + 36.0, r.center().y - g.size().y / 2.0), g, DOUX);
-        focus_ring(ui, &resp, r, 10);
+        focus_ring(ui, &resp, r, COMMANDE);
         if resp.clicked() { ui.ctx().copy_text(url); self.copied = Some(Instant::now()) }
         if nets.len() > 1 && button(ui, Rect::from_min_size(r.right_top() + vec2(8.0, 0.0), vec2(150.0, 36.0)), "Autre réseau", false) { self.ip = (self.ip + 1) % nets.len() }
     }
@@ -452,20 +532,14 @@ impl App {
     /* En service ------------------------------------------------------------ */
     fn live(&mut self, ui: &mut Ui, area: Rect) {
         let hub = self.hub.clone();
-        let mut main = area;
-        if self.panel {
-            let w = 312.0;
-            self.settings(ui, Rect::from_min_max(pos2(area.right() - w, area.top()), area.max));
-            main.max.x -= w + 18.0;
-        }
-        // À l'étroit, la bague de zoom passe au-dessus des boutons.
-        let wide = main.width() > 660.0;
-        let (top, dock, gap) = (54.0, if wide { 82.0 } else { 162.0 }, 16.0);
-        let room = Rect::from_min_max(main.min + vec2(0.0, top), main.max);
-        let k = (room.width() / 16.0).min((room.height() - dock - gap) / 9.0);
-        let size = vec2(16.0, 9.0) * k;
-        // L'image et ses commandes forment un bloc : la place qui reste va autour, jamais entre les deux.
-        let v = Rect::from_min_size(pos2(room.center().x - size.x / 2.0, room.top() + (room.height() - size.y - gap - dock) / 2.0), size);
+        let open = spring(ui.ctx(), Id::unique("panneau"), self.panel as u8 as f32, LARGE).clamp(0.0, 1.0);
+        let main = area.with_max_x(area.right() - (PANEL.0 + PANEL.1) * open);
+        let torch = hub.get().phone.as_ref().is_some_and(|p| p.torch);
+        let (shut, wide) = (Plan::new(area, false, 3 + torch as usize), Plan::new(area, true, 3 + torch as usize));
+        let plan = shut.mix(&wide, open);
+        let v = plan.image;
+        // Le panneau est accroché au bord droit : il arrive avec toute sa largeur, sans se recomposer en route.
+        if open > 0.0 { self.settings(ui, Rect::from_min_max(pos2(area.right() - PANEL.0, area.top()), area.max).translate(vec2((PANEL.0 + PANEL.1 + 16.0) * (1.0 - open), 0.0))) }
 
         let p = ui.painter().clone();
         let frame = hub.latest();
@@ -474,25 +548,29 @@ impl App {
         // Rouge seulement quand quelqu'un voit vraiment l'image.
         let who = match apps.as_slice() { [] => "une application".to_string(), [a] => a.clone(), [a, ..] => format!("{a} et {} de plus", apps.len() - 1) };
         let (dot, text) = if paused { (DOUX, "En pause".into()) } else if used { (DIRECT, format!("En direct dans {who}{}", if mic { ", micro ouvert" } else { "" })) } else if mic { (DIRECT, "Une application écoute le micro".into()) } else { (VISEUR, "Aperçu, personne ne te voit".into()) };
-        self.header(ui, Rect::from_min_size(main.min, vec2(main.width(), 38.0)), v, &info, dot, &text);
+        self.header(ui, Rect::from_min_size(main.min, vec2(main.width(), 40.0)), v, (if self.panel { &wide } else { &shut }.image.center().x, (PANEL.0 + PANEL.1) * (open - self.panel as u8 as f32)), &info, dot, &text);
 
         // Image telle que les applications la reçoivent. Trop ancienne, elle se voile : ce n'est plus du direct.
         let stale = frame.as_ref().is_some_and(|f| f.at.elapsed() > Duration::from_millis(1500));
         let shown = frame.is_some() && !paused;
-        if let Some(f) = frame.filter(|_| shown) { self.screen.paint(&p, v, f, 18.0) }
-        if !shown || stale {
-            p.rect_filled(v, 18, if shown { FOND.gamma_multiply(0.8) } else { PLAN });
-            let (a, b) = if paused { ("En pause", "Les applications voient une image fixe. Le téléphone se repose.") } else if !info.error.is_empty() { (info.error.as_str(), "Regarde l'écran du téléphone.") } else if info.hidden { ("La page est en arrière-plan", "Rallume le téléphone et remets Mirette au premier plan : l'image revient seule.") } else if stale { ("L'image n'arrive plus", "Le téléphone est peut-être en veille ou trop loin du Wi-Fi.") } else { ("La caméra s'ouvre…", "") };
-            let line = |t: &str, f: FontId, c: Color32| { let mut j = egui::text::LayoutJob::simple(t.into(), f, c, v.width() - 48.0); j.halign = egui::Align::Center; p.layout_job(j) };
-            let (a, b) = (line(a, display(26.0), TEXTE), line(b, body(15.5), DOUX));
+        let why = (!shown || stale).then(|| if paused { ("En pause".to_string(), "Les applications voient une image fixe. Le téléphone se repose.") } else if !info.error.is_empty() { (info.error.clone(), "Regarde l'écran du téléphone.") } else if info.hidden { ("La page est en arrière-plan".into(), "Rallume le téléphone et remets Mirette au premier plan : l'image revient seule.") } else if stale { ("L'image n'arrive plus".into(), "Le téléphone est peut-être en veille ou trop loin du Wi-Fi.") } else { ("La caméra s'ouvre…".into(), "") });
+        let (off, old) = (fade(ui.ctx(), Id::unique("sans image"), !shown, FADE), fade(ui.ctx(), Id::unique("ancienne"), shown && stale, FADE));
+        if let Some(f) = frame.filter(|_| off < 1.0) { self.screen.paint(&p, v, f, GRAND as f32) }
+        if off > 0.0 { p.rect_filled(v, GRAND, PLAN.gamma_multiply(off)); }
+        if old > 0.0 { p.rect_filled(v, GRAND, FOND.gamma_multiply(0.8 * old)); }
+        if let Some(((a, b), k)) = motion::linger(ui.ctx(), Id::unique("message"), why) {
+            let line = |t: &str, f: FontId, c: Color32| { let mut j = egui::text::LayoutJob::simple(t.into(), f, c.gamma_multiply(k), v.width() - 48.0); j.halign = egui::Align::Center; p.layout_job(j) };
+            let (a, b) = (line(&a, display(26.0), TEXTE), line(b, body(15.5), DOUX));
             let y = v.center().y - (a.size().y + 8.0 + b.size().y) / 2.0;
             let ha = a.size().y;
             p.galley(pos2(v.center().x, y), a, TEXTE);
             p.galley(pos2(v.center().x, y + ha + 8.0), b, DOUX);
         }
-        // Le voyant de tournage : un liseré rouge tant que quelqu'un voit l'image.
-        let red = ui.ctx().animate_bool_with_time(ui.scope_id().with("direct"), used && !paused, 0.25);
-        if red > 0.0 { p.rect_stroke(v, 18, Stroke::new(3.0, DIRECT.gamma_multiply(red)), StrokeKind::Outside); }
+        // Le voyant de tournage : en aperçu, quatre coins jaunes ; quand quelqu'un te voit, ils courent le long des bords et se rejoignent en cadre rouge.
+        let seal = spring(ui.ctx(), Id::unique("direct"), (used && !paused) as u8 as f32, LARGE).clamp(0.0, 1.0);
+        let edge = v.expand(2.0);
+        let hue = VISEUR.lerp_to_gamma(DOUX, fade(ui.ctx(), Id::unique("coins"), !shown || stale, FADE) * (1.0 - seal)).lerp_to_gamma(DIRECT, seal);
+        bracket(&p, edge, GRAND as f32 + 2.0, vec2(32.0, 32.0).max(edge.size() / 2.0 * (seal * 1.02).min(1.0)), Stroke::new(3.0, hue));
 
         // Glisser déplace le cadre, la molette zoome, double-clic remet à zéro.
         let r = ui.interact(v, ui.scope_id().with("vue"), Sense::click_and_drag());
@@ -510,7 +588,7 @@ impl App {
             if w != 0.0 { hub.update(|s| { let z = s.scale() * (w * 0.004).exp(); s.set_scale(z) }) }
         }
         // La règle des tiers, le temps de cadrer.
-        let thirds = ui.ctx().animate_bool_with_time(ui.scope_id().with("tiers"), r.dragged() && shown, 0.15);
+        let thirds = fade(ui.ctx(), ui.scope_id().with("tiers"), r.dragged() && shown, FADE);
         if thirds > 0.0 {
             let s = Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.4 * thirds));
             for t in [1.0 / 3.0, 2.0 / 3.0] {
@@ -519,46 +597,52 @@ impl App {
             }
         }
 
-        // Panneau fermé, les scènes enregistrées restent sous la main, dans l'image.
-        let mut sx = v.left() + 14.0;
-        for i in (0..3).filter(|i| !self.panel && cfg.scenes[*i].is_some()) {
-            let name = cfg.scenes[i].as_ref().unwrap().title(i);
-            let w = (p.layout_no_wrap(name.clone(), semi(14.0), TEXTE).size().x + 28.0).clamp(44.0, 130.0);
-            if slot(ui, Rect::from_min_size(pos2(sx, v.bottom() - 52.0), vec2(w, 38.0)), i, Some(&name), now == Some(i)).clicked() { hub.recall(i); self.scene = Some(i) }
-            sx += w + 6.0;
+        // Panneau fermé, les scènes enregistrées restent sous la main, dans l'image. Elles s'effacent quand il les reprend.
+        let mut sx = v.left() + 16.0;
+        if open < 1.0 {
+            let mut over = ui.new_child(egui::UiBuilder::new().id_salt("scenes").max_rect(v));
+            over.set_opacity(1.0 - open);
+            for i in (0..3).filter(|i| cfg.scenes[*i].is_some()) {
+                let name = cfg.scenes[i].as_ref().unwrap().title(i);
+                let w = (p.layout_no_wrap(name.clone(), semi(14.0), TEXTE).size().x + 32.0).clamp(48.0, 130.0);
+                if slot(&mut over, Rect::from_min_size(pos2(sx, v.bottom() - 56.0), vec2(w, 40.0)), i, Some(&name), now == Some(i)).clicked() { hub.recall(i); self.scene = Some(i) }
+                sx += w + 8.0;
+            }
+            sx = egui::lerp(sx..=v.left() + 16.0, open);
         }
         // Où se trouve le cadre dans ce que filme le téléphone.
-        let mut free = v.right() - 14.0;
-        if let Some((c, (w, h))) = cropped.filter(|(c, (w, h))| shown && !stale && (c.w * 100 < w * 97 || c.h * 100 < h * 97)) {
+        let mut free = v.right() - 16.0;
+        if let Some(((c, (w, h)), a)) = motion::linger(ui.ctx(), Id::unique("plan"), cropped.filter(|(c, (w, h))| shown && !stale && (c.w * 100 < w * 97 || c.h * 100 < h * 97))) {
             let k = (112.0 / w as f32).min(84.0 / h as f32);
-            let m = Rect::from_min_size(v.max - vec2(14.0, 14.0) - vec2(w as f32, h as f32) * k, vec2(w as f32, h as f32) * k);
-            p.rect_filled(m, 6, FOND.gamma_multiply(0.7));
-            p.rect_stroke(m, 6, Stroke::new(1.0, DOUX.gamma_multiply(0.7)), StrokeKind::Inside);
+            let m = Rect::from_min_size(v.max - vec2(16.0, 16.0) - vec2(w as f32, h as f32) * k, vec2(w as f32, h as f32) * k);
+            p.rect_filled(m, COMMANDE, FOND.gamma_multiply(0.7 * a));
             let x = if cfg.mirror { w - c.x - c.w } else { c.x };
-            p.rect_stroke(Rect::from_min_size(m.min + vec2(x as f32, c.y as f32) * k, vec2(c.w as f32, c.h as f32) * k), 4, Stroke::new(2.0, VISEUR), StrokeKind::Inside);
-            free = m.left() - 12.0;
+            p.rect_stroke(Rect::from_min_size(m.min + vec2(x as f32, c.y as f32) * k, vec2(c.w as f32, c.h as f32) * k), COMMANDE, Stroke::new(2.0, TEXTE.gamma_multiply(a)), StrokeKind::Inside);
+            free = egui::lerp(free..=m.left() - 12.0, a);
         }
-        if let Some(t) = advice.filter(|_| shown && !stale) {
-            let g = p.layout(t.into(), semi(14.0), TEXTE, (free - sx - 60.0).max(120.0));
-            let size = g.size() + vec2(58.0, 20.0);
-            let r = Rect::from_min_size(pos2(((sx + free) / 2.0 - size.x / 2.0).max(sx), v.bottom() - 14.0 - size.y), size);
-            p.rect_filled(r, 14, FOND.gamma_multiply(0.9));
-            p.text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, ic::INFO, icon(21.0), VISEUR);
+        if let Some((t, a)) = motion::linger(ui.ctx(), Id::unique("conseil"), advice.filter(|_| shown && !stale)) {
+            let rise = spring(ui.ctx(), Id::unique("conseil monte"), if advice.is_some() { 0.0 } else { 8.0 }, SLIDE);
+            let g = p.layout(t.into(), semi(14.0), TEXTE.gamma_multiply(a), (free - sx - 60.0).max(120.0));
+            let size = g.size() + vec2(60.0, 24.0);
+            let r = Rect::from_min_size(pos2(((sx + free) / 2.0 - size.x / 2.0).max(sx), v.bottom() - 16.0 - size.y + rise), size);
+            p.rect_filled(r, CARTE, FOND.gamma_multiply(0.9 * a));
+            p.text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, ic::INFO, icon(21.0), VISEUR.gamma_multiply(a));
             p.galley(pos2(r.left() + 44.0, r.center().y - g.size().y / 2.0), g, TEXTE);
         }
 
         // Les commandes : le zoom à gauche, le grand bouton au milieu de l'image, les gestes à droite.
-        let row = Rect::from_min_max(pos2(v.left().min(main.left() + 4.0).max(main.left()), v.bottom() + gap), pos2(main.right(), v.bottom() + gap + dock));
-        let mid = pos2(v.center().x, row.bottom() - 41.0);
-        if shutter(ui, mid, paused, used) { hub.update(|s| s.paused = !s.paused) }
+        if shutter(ui, plan.mid, paused, seal) { hub.update(|s| s.paused = !s.paused) }
         let mut tools: Vec<(&str, &str, bool, u8)> = vec![(ic::FLIP, "Miroir", cfg.mirror, 1), (ic::FOLLOW, "Suivre", cfg.auto, 4)];
-        if info.torch { tools.push((ic::FLASH, "Lampe", lens.torch, 2)) }
+        if torch { tools.push((ic::FLASH, "Lampe", lens.torch, 2)) }
         tools.push((ic::SLIDERS, "Panneau", self.panel, 3));
-        let n = tools.len();
         for (i, (g, l, on, id)) in tools.into_iter().enumerate() {
-            let bw = 68.0;
-            let x = if wide { v.right().max(mid.x + 60.0 + n as f32 * bw) - (n - i) as f32 * bw } else if i < 2 { mid.x - 52.0 - (2 - i) as f32 * bw } else { mid.x + 52.0 + (i - 2) as f32 * bw };
-            if tool(ui, Rect::from_min_size(pos2(x, row.bottom() - 76.0), vec2(bw, 71.0)), g, l, on) {
+            // Celui qui change de côté passerait sur le grand bouton : il s'efface d'un côté et reparaît de l'autre.
+            let (a, b) = (shut.tools[i], wide.tools[i]);
+            let hop = (a.x > shut.mid.x) != (b.x > wide.mid.x);
+            let at = if !hop { plan.tools[i] } else if open < 0.5 { a } else { b };
+            let mut side = ui.new_child(egui::UiBuilder::new().id_salt("gestes").max_rect(area));
+            if hop { side.set_opacity(apart(open)) }
+            if tool(&mut side, Rect::from_min_size(at, vec2(68.0, 72.0)), g, l, on, if id == 3 { TEXTE } else { VISEUR }) {
                 match id {
                     1 => { hub.update(|s| s.cfg.mirror = !s.cfg.mirror); hub.save() }
                     4 => follow(&hub),
@@ -567,16 +651,19 @@ impl App {
                 }
             }
         }
-        let ring = if wide { Rect::from_min_max(pos2(v.left(), row.top()), pos2(mid.x - 56.0, row.bottom())) } else { Rect::from_min_size(row.min, vec2(row.width(), 78.0)) };
-        self.ruler(ui, ring.with_max_x(ring.right().min(ring.left() + 460.0)));
+        // De même pour la bague quand elle change de ligne.
+        let hop = shut.wide != wide.wide;
+        let mut dial = ui.new_child(egui::UiBuilder::new().id_salt("zoom").max_rect(area));
+        if hop { dial.set_opacity(apart(open)) }
+        self.ruler(&mut dial, if !hop { plan.ring } else if open < 0.5 { shut.ring } else { wide.ring });
     }
 
     /// Le téléphone à gauche, qui nous voit au milieu, la santé de la liaison à droite.
-    fn header(&mut self, ui: &mut Ui, rect: Rect, image: Rect, info: &Info, dot: Color32, state: &str) {
+    fn header(&mut self, ui: &mut Ui, rect: Rect, image: Rect, (goal, shift): (f32, f32), info: &Info, dot: Color32, state: &str) {
         let p = ui.painter().clone();
         let (stats, delay, fps, live) = { let s = self.hub.get(); (s.stats, s.delay(), s.cfg.film().2 as f32, s.live_wanted()) };
         let mid = rect.center().y;
-        p.text(pos2(rect.left(), mid), Align2::LEFT_CENTER, ic::EYE, icon(28.0), VISEUR);
+        p.text(pos2(rect.left(), mid), Align2::LEFT_CENTER, ic::EYE, icon(28.0), TEXTE);
         let low = info.battery.is_some_and(|b| b <= 0.15 && !info.charging);
         let mut x = p.text(pos2(rect.left() + 38.0, mid), Align2::LEFT_CENTER, &info.name, semi(16.0), TEXTE).right() + 12.0;
         if let Some(b) = info.battery {
@@ -588,27 +675,41 @@ impl App {
         if stats.size.0 > 0 && live {
             let steady = stats.fps > fps * 0.85;
             let g = p.layout_no_wrap(format!("{}    {:.0} i/s    {delay:.0} ms", grade(stats.size), stats.fps), semi(14.0), Color32::PLACEHOLDER);
-            let r = Rect::from_min_max(pos2(right - g.size().x - 32.0, rect.top()), rect.max);
+            let r = Rect::from_min_max(pos2(right - g.size().x - 24.0, rect.top()), rect.max);
             let resp = ui.interact(r, ui.scope_id().with("sante"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Voir la qualité de la liaison");
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Voir la qualité de la liaison"));
-            p.rect_filled(r, 19, if resp.hovered() { LEVE } else { PLAN });
-            p.galley(r.center() - g.size() / 2.0, g, if steady { TEXTE } else { VISEUR });
+            p.rect_filled(r, 19, PLAN.gamma_multiply(fade(ui.ctx(), resp.id, resp.hovered(), TOUCH)));
+            p.galley(r.center() - g.size() / 2.0, g, if steady { DOUX } else { VISEUR });
             focus_ring(ui, &resp, r, 19);
             if resp.clicked() { (self.panel, self.tab) = (true, Tab::Liaison) }
             right = r.left();
         }
         // Le voyant se tient au-dessus de l'image ; s'il n'y a pas la place, il se pose dedans.
-        let live = dot == DIRECT;
-        let g = p.layout_no_wrap(state.into(), semi(14.5), if live { ENCRE } else { TEXTE });
-        let w = g.size().x + 50.0;
+        let ctx = ui.ctx().clone();
+        let red = fade(&ctx, Id::unique("voyant rouge"), dot == DIRECT, FADE);
+        // Le texte change en fondu ; la pastille s'étire jusqu'à sa nouvelle taille, centrée sur l'image.
+        let id = Id::unique("voyant");
+        let (mut old, mut now): (String, String) = ctx.data(|d| d.get_temp(id)).unwrap_or((String::new(), state.into()));
+        if now != state { (old, now) = (now, state.into()); ctx.data_mut(|d| { d.insert_temp(id.with("fondu"), 0.0f32); }) }
+        ctx.data_mut(|d| { d.insert_temp(id, (old.clone(), now.clone())); });
+        let turn = fade(&ctx, id.with("fondu"), true, TOUCH);
+        let ink = |k: f32| TEXTE.lerp_to_gamma(ENCRE, red).gamma_multiply(k);
+        let (a, b) = (p.layout_no_wrap(old, semi(14.5), ink((1.0 - 1.6 * turn).max(0.0))), p.layout_no_wrap(now, semi(14.5), ink((1.6 * turn - 0.6).max(0.0))));
+        let full = b.size().x + 48.0;
+        let w = spring(&ctx, id.with("largeur"), full, LARGE);
         let c = image.center().x;
-        let above = c - w / 2.0 > x + 16.0 && c + w / 2.0 < right - 16.0;
-        let r = if above { Rect::from_center_size(pos2(c, mid), vec2(w, 38.0)) } else { Rect::from_min_size(image.min + vec2(14.0, 14.0), vec2(w, 38.0)) };
+        // La place se juge sur la disposition d'arrivée : il s'efface avant que l'image ne se resserre, pas pendant.
+        let fits = |c: f32, right: f32| c - full / 2.0 > x + 16.0 && c + full / 2.0 < right - 16.0;
+        let above = fade(&ctx, id.with("place"), fits(goal, right + shift), TOUCH);
+        let (up, seen) = (above > 0.5, if above > 0.5 && !fits(c, right) { 0.0 } else { (2.0 * above - 1.0).abs() });
+        let r = if up { Rect::from_center_size(pos2(c, mid), vec2(w, 40.0)) } else { Rect::from_min_size(image.min + vec2(16.0, 16.0), vec2(w, 40.0)) };
         // Dessiné après l'image quand il est dedans.
-        let top = if above { p } else { ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("voyant"))) };
-        top.rect_filled(r, 19, if live { DIRECT } else if above { PLAN } else { FOND.gamma_multiply(0.88) });
-        top.circle_filled(r.left_center() + vec2(20.0, 0.0), 5.0, if live { ENCRE } else { dot });
-        top.galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, TEXTE);
+        let mut top = if up { p } else { ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, id)) };
+        top.multiply_opacity(seen);
+        top.rect_filled(r, 20, if up { PLAN } else { FOND.gamma_multiply(0.88) }.lerp_to_gamma(DIRECT, red));
+        top.circle_filled(r.left_center() + vec2(20.0, 0.0), 5.0, if dot == DIRECT { VISEUR } else { dot }.lerp_to_gamma(ENCRE, red));
+        let top = top.with_clip_rect(r.with_max_x(r.right() - 8.0));
+        for g in [a, b] { top.galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, TEXTE); }
     }
 
     /// Le zoom : les grossissements francs de l'objectif, puis une bague graduée qui glisse sous un repère fixe.
@@ -621,19 +722,21 @@ impl App {
             let here = marks.iter().rposition(|m| *m <= zoom + 0.005).unwrap_or(0);
             let text = |i: usize| if i == here { format!("{}×", french(zoom)) } else { french(marks[i]).trim_end_matches(",0").to_string() };
             let mut x = c.x - marks.len() as f32 * 26.0;
+            let at = spring(ui.ctx(), ui.scope_id().with("optique"), here as f32, SLIDE);
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x + at * 52.0 + 2.0, r.top()), vec2(48.0, 32.0)), 16, LEVE);
             for (i, m) in marks.iter().enumerate() {
-                let q = Rect::from_min_size(pos2(x, r.top()), vec2(52.0, 34.0));
+                let q = Rect::from_min_size(pos2(x, r.top()), vec2(52.0, 32.0));
                 let resp = ui.interact(q, ui.scope_id().with(("optique", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == here, format!("Objectif {}×", french(*m))));
-                ui.painter().rect_filled(q.shrink2(vec2(3.0, 1.0)), 16, if i == here { LEVE } else if resp.hovered() { PLAN } else { FOND });
-                ui.painter().text(q.center(), Align2::CENTER_CENTER, text(i), semi(14.5), if i == here { VISEUR } else { TEXTE });
+                let lit = fade(ui.ctx(), resp.id, i == here, FADE);
+                ui.painter().text(q.center(), Align2::CENTER_CENTER, text(i), semi(14.5), DOUX.lerp_to_gamma(TEXTE, lit.max(fade(ui.ctx(), resp.id.with("sur"), resp.hovered(), TOUCH))));
                 focus_ring(ui, &resp, q, 16);
                 if resp.clicked() { hub.update(|s| s.set_optic(*m)); hub.save() }
                 x += 52.0;
             }
-        } else { ui.painter().text(pos2(c.x, r.top() + 17.0), Align2::CENTER_CENTER, format!("{}×", french(zoom)), semi(18.0), if zoom != 1.0 { VISEUR } else { TEXTE }); }
+        } else { ui.painter().text(pos2(c.x, r.top() + 17.0), Align2::CENTER_CENTER, format!("{}×", french(zoom)), semi(18.0), TEXTE); }
 
-        let r = Rect::from_min_max(pos2(r.left(), r.top() + 38.0), r.max);
+        let r = Rect::from_min_max(pos2(r.left(), r.top() + 40.0), r.max);
         let resp = ui.interact(r, ui.scope_id().with("zoom"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
         resp.widget_info(|| egui::WidgetInfo::slider(true, zoom as f64, "Zoom"));
         const OCT: f32 = 150.0; // points par doublement
@@ -648,7 +751,9 @@ impl App {
         if resp.dragged() { ui.data_mut(|d| { d.insert_temp(raw, z); }) } else { ui.data_mut(|d| { d.remove::<f32>(raw); }) }
         if z != zoom { hub.update(|s| s.set_scale(z)) }
         if resp.drag_stopped() || resp.lost_focus() { hub.save() }
-        let shown = ui.ctx().animate_value_with_time(resp.id, z, if resp.dragged() { 0.0 } else { 0.09 });
+        // Le doigt tient la bague ; un bouton ou le téléphone la fait tourner jusqu'à sa place.
+        let id = resp.id.with("bague");
+        let shown = if resp.dragged() { motion::place(ui.ctx(), id, z.log2()) } else { spring(ui.ctx(), id, z.log2(), SLIDE) }.exp2();
         let p = ui.painter().with_clip_rect(r);
         let (base, half) = (r.bottom() - 6.0, r.width() / 2.0);
         for i in (lo * 10.0).ceil() as i32..=(hi * 10.0) as i32 {
@@ -659,7 +764,7 @@ impl App {
             p.line_segment([pos2(c.x + dx, base), pos2(c.x + dx, base - if big { 18.0 } else if i % 5 == 0 { 13.0 } else { 9.0 })], Stroke::new(if big { 2.0 } else { 1.3 }, DOUX.gamma_multiply(fade * if big { 1.0 } else { 0.55 })));
         }
         p.line_segment([pos2(c.x, base + 2.0), pos2(c.x, base - 28.0)], Stroke::new(3.0, if resp.hovered() || resp.dragged() { Color32::WHITE.lerp_to_gamma(VISEUR, 0.7) } else { VISEUR }));
-        focus_ring(ui, &resp, r.shrink(3.0), 10);
+        focus_ring(ui, &resp, r.shrink(3.0), COMMANDE);
     }
 
     /// Les six rendus, montrés sur l'image du moment.
@@ -684,37 +789,53 @@ impl App {
             let on = *l == look;
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("Rendu {name}")));
             let shape = match self.looks.1.get(i) {
-                Some(t) => egui::epaint::RectShape::filled(q, 9, Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
-                None => egui::epaint::RectShape::filled(q, 9, LEVE),
+                Some(t) => egui::epaint::RectShape::filled(q, COMMANDE, Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+                None => egui::epaint::RectShape::filled(q, COMMANDE, LEVE),
             };
             ui.painter().add(shape);
-            if on || r.hovered() || r.has_focus() { ui.painter().rect_stroke(q.expand(1.0), 10, Stroke::new(if on { 2.5 } else { 1.5 }, if on { VISEUR } else { DOUX }), StrokeKind::Outside); }
-            ui.painter().text(q.center_bottom() + vec2(0.0, 13.0), Align2::CENTER_CENTER, *name, body(13.0), if on { VISEUR } else { DOUX });
+            let lit = fade(ui.ctx(), r.id, on, FADE).max(0.6 * fade(ui.ctx(), r.id.with("sur"), r.hovered(), TOUCH));
+            ui.painter().text(q.center_bottom() + vec2(0.0, 14.0), Align2::CENTER_CENTER, *name, body(13.0), DOUX.lerp_to_gamma(TEXTE, lit));
+            focus_ring(ui, &r, q, COMMANDE);
             if r.clicked() { self.hub.update(|s| s.cfg.look = *l); self.hub.save() }
+        }
+        // Un seul cadre, qui passe d'une vignette à l'autre. Réglé à la main, le rendu n'a plus de nom : il s'efface sur place.
+        let here = LOOKS.iter().position(|(_, l)| *l == look);
+        if let Some((i, k)) = motion::linger(ui.ctx(), ui.scope_id().with("rendu choisi"), here) {
+            let go = |axis: &str, to: usize| { let id = ui.scope_id().with(axis); if k < 0.05 { motion::place(ui.ctx(), id, to as f32) } else { spring(ui.ctx(), id, to as f32, SLIDE) } };
+            let (x, y) = (go("colonne", i % 3), go("rangee", i / 3));
+            ui.painter().rect_stroke(Rect::from_min_size(all.min + vec2(x * (w + 8.0), y * (h + 28.0)), vec2(w, h)), COMMANDE, Stroke::new(2.5, TEXTE.gamma_multiply(k)), StrokeKind::Outside);
         }
     }
 
     fn settings(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, 18, PLAN);
-        if let Some(t) = choice(ui, Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(rect.width() - 20.0, 40.0)), self.tab, &TABS) { self.tab = t }
-        let inner = Rect::from_min_max(rect.min + vec2(16.0, 54.0), rect.max - vec2(16.0, 8.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-        egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink(false).show(&mut child, |ui| {
-            // Marges pour que les contours ne soient pas rognés par le défilement.
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::Frame::new().inner_margin(egui::Margin { left: 3, right: 3, top: 0, bottom: 12 }).show(ui, |ui| match self.tab { Tab::Image => self.image(ui), Tab::Liaison => self.link(ui), Tab::Reglages => self.options(ui) });
-        });
+        p.rect_filled(rect, GRAND, PLAN);
+        if let Some(t) = choice(ui, Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(rect.width() - 16.0, 40.0)), self.tab, &TABS) { self.tab = t }
+        let inner = Rect::from_min_max(rect.min + vec2(12.0, 56.0), rect.max - vec2(12.0, 8.0));
+        // Trois pages côte à côte : elles glissent avec la pastille, d'un même ressort.
+        let to = TABS.iter().position(|t| t.0 == self.tab).unwrap_or(0) as f32;
+        let at = spring(ui.ctx(), Id::unique("page"), to, SLIDE);
+        for (i, (tab, _)) in TABS.iter().enumerate() {
+            let d = i as f32 - at;
+            if d.abs() >= 1.0 { continue }
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("page", i)).max_rect(inner.translate(vec2(d * rect.width(), 0.0))));
+            child.set_clip_rect(rect.intersect(ui.clip_rect()).with_min_y(inner.top()));
+            egui::ScrollArea::vertical().id_salt(i).auto_shrink(false).show(&mut child, |ui| {
+                // Marges pour que les contours ne soient pas rognés par le défilement.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::Frame::new().inner_margin(egui::Margin { left: 4, right: 4, top: 0, bottom: 16 }).show(ui, |ui| match tab { Tab::Image => self.image(ui), Tab::Liaison => self.link(ui), Tab::Reglages => self.options(ui) });
+            });
+        }
     }
 
     fn image(&mut self, ui: &mut Ui) {
         let hub = self.hub.clone();
         let (cfg, lens, info, now) = { let s = hub.get(); (s.cfg.clone(), s.lens, s.phone.clone().unwrap_or_default(), s.current()) };
         title(ui, "Scènes");
-        let r = line(ui, 42.0);
+        let r = line(ui, 40.0);
         let sw = (r.width() - 16.0) / 3.0;
         for (i, s) in cfg.scenes.iter().enumerate() {
-            let q = Rect::from_min_size(r.min + vec2((sw + 8.0) * i as f32, 0.0), vec2(sw, 42.0));
+            let q = Rect::from_min_size(r.min + vec2((sw + 8.0) * i as f32, 0.0), vec2(sw, 40.0));
             let name = s.as_ref().map(|s| s.title(i));
             let resp = slot(ui, q, i, name.as_deref(), now == Some(i)).on_hover_text(name.clone().unwrap_or("Garder la vue actuelle : objectif, cadre, fond et rendu".into()));
             if resp.clicked() { if s.is_some() { hub.recall(i) } else { hub.keep(i) } self.scene = Some(i) }
@@ -722,29 +843,29 @@ impl App {
         // La scène choisie : son nom, et de quoi la refaire quand la vue a changé.
         if let Some((i, s)) = self.scene.or(now).and_then(|i| Some((i, cfg.scenes[i].as_ref()?))) {
             ui.add_space(8.0);
-            let r = line(ui, 38.0);
+            let r = line(ui, 40.0);
             let redo = now != Some(i);
-            let field = r.with_max_x(r.right() - if redo { 136.0 } else { 44.0 });
-            ui.painter().rect_filled(field, 10, FOND);
+            let field = r.with_max_x(r.right() - if redo { 144.0 } else { 48.0 });
+            ui.painter().rect_filled(field, COMMANDE, FOND);
             let mut name = s.name.clone();
             let edit = ui.put(field, egui::TextEdit::singleline(&mut name).id_salt(("nom", i)).font(body(14.5)).hint_text(egui::RichText::new(format!("Nom de la scène {}", i + 1)).color(DOUX)).char_limit(24).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8))).align(egui::Align2::LEFT_CENTER));
             if edit.changed() { hub.update(|s| if let Some(n) = &mut s.cfg.scenes[i] { n.name = name }) }
             if edit.lost_focus() { hub.save() }
-            focus_ring(ui, &edit, field, 10);
-            if redo && button(ui, Rect::from_min_size(pos2(field.right() + 6.0, r.top()), vec2(86.0, 38.0)), "Refaire", false) { hub.keep(i) }
-            let q = Rect::from_min_max(pos2(r.right() - 38.0, r.top()), r.max);
+            focus_ring(ui, &edit, field, COMMANDE);
+            if redo && button(ui, Rect::from_min_size(pos2(field.right() + 8.0, r.top()), vec2(88.0, 40.0)), "Refaire", false) { hub.keep(i) }
+            let q = Rect::from_min_max(pos2(r.right() - 40.0, r.top()), r.max);
             let bin = ui.interact(q, ui.scope_id().with("effacer"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Effacer cette scène");
             bin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Effacer cette scène"));
-            ui.painter().rect_filled(q, 10, if bin.hovered() { HAUT } else { LEVE });
+            ui.painter().rect_filled(q, COMMANDE, if bin.hovered() { HAUT } else { LEVE });
             ui.painter().text(q.center(), Align2::CENTER_CENTER, ic::TRASH, icon(19.0), TEXTE);
-            focus_ring(ui, &bin, q, 10);
+            focus_ring(ui, &bin, q, COMMANDE);
             if bin.clicked() { hub.update(|s| s.cfg.scenes[i] = None); hub.save(); self.scene = None }
         }
         title(ui, "Rendu");
         self.gallery(ui, cfg.look);
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         for (name, get) in [("Lumière", (|l| &mut l.light) as fn(&mut Look) -> &mut f32), ("Contraste", |l| &mut l.contrast), ("Couleurs", |l| &mut l.sat), ("Chaleur", |l| &mut l.warm)] {
-            let r = line(ui, 34.0);
+            let r = line(ui, 40.0);
             let mut l = cfg.look;
             let v = *get(&mut l);
             if let Some(v) = bar(ui, r, name, &signed(v), v, [-1.0, 1.0], 0.0) {
@@ -752,7 +873,7 @@ impl App {
                 hub.update(|s| s.cfg.look = l);
                 self.dirty = true;
             }
-            ui.add_space(5.0);
+            ui.add_space(8.0);
         }
 
         title(ui, "Arrière-plan");
@@ -763,16 +884,16 @@ impl App {
             if v == Back::Picture && !has { pick = true } else { hub.update(|s| s.cfg.back = v); hub.save() }
         }
         let job = self.photo.lock().unwrap().clone();
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if cfg.back == Back::Picture {
-            let r = line(ui, 38.0);
+            let r = line(ui, 40.0);
             pick |= button(ui, r, "Changer d'image", false);
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
         if pick { self.picture() }
         if !job.1.is_empty() { note(ui, &job.1) }
         if cfg.back != Back::None && fond::broken() { note(ui, "La silhouette n'a pas pu être calculée : toute l'image reste floue.") }
-        let r = line(ui, 34.0);
+        let r = line(ui, 40.0);
         if let Some(v) = bar(ui, r, "Lampe douce", &format!("{:.0}", cfg.glow * 100.0), cfg.glow, [0.0, 1.0], 0.0) {
             hub.update(|s| s.cfg.glow = v);
             self.dirty = true;
@@ -792,30 +913,30 @@ impl App {
                     let on = c.id == info.cam;
                     let (cw, hit) = chip(ui, o + vec2(x, y), &c.label, &c.id, on);
                     if hit && !on { hub.set_lens(&c.id) }
-                    x += cw + 6.0;
+                    x += cw + 8.0;
                 }
                 line(ui, y + 40.0);
             }
             if let Some([lo, hi, _]) = info.ev {
-                let r = line(ui, 34.0);
+                let r = line(ui, 40.0);
                 if let Some(v) = bar(ui, r, "Exposition", &french(lens.ev), lens.ev, [lo, hi], 0.0f32.clamp(lo, hi)) { hub.update(|s| s.lens.ev = (v * 10.0).round() / 10.0) }
-                ui.add_space(5.0);
+                ui.add_space(8.0);
             }
             // Tant que le téléphone règle seul, le repère attend au bord ; y revenir lui rend la main.
             if let Some([lo, hi, _]) = info.focus {
-                let (r, lo, hi) = (line(ui, 34.0), lo.max(0.05), hi.min(10.0));
+                let (r, lo, hi) = (line(ui, 40.0), lo.max(0.05), hi.min(10.0));
                 if let Some(v) = bar(ui, r, "Netteté", &lens.focus.map_or("Auto".into(), |v| format!("{v:.2} m").replace('.', ",")), lens.focus.map_or(0.0, |v| (v / lo).log2()), [0.0, (hi / lo).log2()], 0.0) { hub.update(|s| s.lens.focus = (v > 0.0).then_some(lo * v.exp2())) }
-                ui.add_space(5.0);
+                ui.add_space(8.0);
             }
             if let Some([lo, hi, _]) = info.white {
-                let r = line(ui, 34.0);
+                let r = line(ui, 40.0);
                 if let Some(v) = bar(ui, r, "Blancs", &lens.white.map_or("Auto".into(), |v| format!("{v:.0} K")), lens.white.unwrap_or(lo), [lo, hi], lo) { hub.update(|s| s.lens.white = (v > lo).then_some((v / 100.0).round() * 100.0)) }
-                ui.add_space(5.0);
+                ui.add_space(8.0);
             }
             if !info.locks.is_empty() {
                 let what: Vec<&str> = [("focus", "la netteté"), ("light", "la lumière"), ("white", "les blancs")].iter().filter(|k| info.locks.iter().any(|l| l == k.0)).map(|k| k.1).collect();
                 let label = match what.as_slice() { [a] => format!("Figer {a}"), [a, b] => format!("Figer {a} et {b}"), _ => "Figer netteté, lumière et blancs".into() };
-                let r = line(ui, 36.0);
+                let r = line(ui, 40.0);
                 if toggle(ui, r, &label, lens.lock) { hub.update(|s| s.lens.lock = !s.lens.lock) }
             }
         }
@@ -843,10 +964,9 @@ impl App {
         for (name, value, max, get) in [("Fluidité", format!("{:.0} i/s", st.fps), fps * 1.15, (|v| v.0) as fn(&(f32, f32)) -> f32), ("Retard", format!("{delay:.0} ms"), 150.0, |v| v.1)] {
             let r = line(ui, 84.0);
             let p = ui.painter();
-            p.rect_filled(r, 12, FOND);
-            p.text(r.min + vec2(14.0, 11.0), Align2::LEFT_TOP, name, body(14.0), DOUX);
-            p.text(r.right_top() + vec2(-14.0, 9.0), Align2::RIGHT_TOP, value, semi(17.0), TEXTE);
-            curve(p, Rect::from_min_max(r.min + vec2(14.0, 40.0), r.max - vec2(14.0, 12.0)), pulse.iter().map(get), max, VISEUR);
+            p.text(r.min + vec2(0.0, 12.0), Align2::LEFT_TOP, name, body(14.0), DOUX);
+            p.text(r.right_top() + vec2(0.0, 8.0), Align2::RIGHT_TOP, value, semi(17.0), TEXTE);
+            curve(p, Rect::from_min_max(r.min + vec2(0.0, 40.0), r.max - vec2(0.0, 8.0)), pulse.iter().map(get), max, TEXTE);
             ui.add_space(8.0);
         }
         if st.fps > 0.0 { note(ui, &format!("Dernière minute. {}×{} à {} Mbit/s, décodé par {}.", st.size.0, st.size.1, french(st.kbps / 1000.0), if st.hw { "la carte graphique" } else { "le processeur, faute de carte graphique compatible" })) }
@@ -870,12 +990,12 @@ impl App {
         if toggle(ui, r, "Micro du téléphone", cfg.mic) { hub.update(|s| s.cfg.mic = !s.cfg.mic); hub.save() }
         if cfg.mic {
             note(ui, if error.is_empty() { "Choisis le micro « Mirette » dans ton application. Il ne s'ouvre que si elle écoute." } else { &error });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let r = line(ui, 40.0);
             if toggle(ui, r, "Sans bruit", cfg.quiet) { hub.update(|s| s.cfg.quiet = !s.cfg.quiet); hub.save() }
             if cfg.quiet { note(ui, "Retire clavier, ventilateur et souffle. À éviter pour la musique.") }
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let auto = crate::autostart().is_file();
         let r = line(ui, 40.0);
         if toggle(ui, r, "Ouvrir avec la session", auto) { crate::set_autostart(!auto) }
@@ -893,7 +1013,7 @@ impl App {
         }
         title(ui, "Raccourcis");
         for (k, l) in [("Espace", "Pause"), ("S", "Suivre le visage"), ("M", "Miroir"), ("B", "Fond flou"), ("O", "Objectif suivant"), ("L", "Lampe"), ("1  2  3", "Scènes"), ("+  −", "Zoom"), ("0", "Cadre de départ"), ("R", "Panneau")] {
-            let r = line(ui, 27.0);
+            let r = line(ui, 28.0);
             ui.painter().text(r.left_center(), Align2::LEFT_CENTER, l, body(14.5), DOUX);
             ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, k, semi(14.0), TEXTE);
         }
@@ -908,6 +1028,6 @@ impl App {
     }
 }
 
-fn title(ui: &mut Ui, t: &str) { ui.add_space(17.0); ui.label(egui::RichText::new(t).font(semi(15.0))); ui.add_space(8.0); }
+fn title(ui: &mut Ui, t: &str) { ui.add_space(24.0); ui.label(egui::RichText::new(t).font(semi(15.0))); ui.add_space(8.0); }
 fn line(ui: &mut Ui, h: f32) -> Rect { let w = ui.available_width(); ui.allocate_exact_size(vec2(w, h), Sense::hover()).0 }
-fn note(ui: &mut Ui, t: &str) { ui.add_space(5.0); ui.label(egui::RichText::new(t).font(body(14.0)).color(DOUX)); }
+fn note(ui: &mut Ui, t: &str) { ui.add_space(4.0); ui.label(egui::RichText::new(t).font(body(14.0)).color(DOUX)); }

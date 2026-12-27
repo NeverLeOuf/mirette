@@ -16,129 +16,159 @@
 @font-face{font-family:Inter;src:url(/inter.woff2) format("woff2");font-weight:400 700;font-display:swap}
 /* Les couleurs viennent de `src/theme.rs`, communes à la fenêtre du PC. */
 :root{/*jetons*/--noir:8 12 13;--police:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px);--sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px)}
+  --sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px);--sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px);
+  /* Espacements : 4 8 12 16 24 32 48. Rayons : --r1 commande, --r2 carte, --r3 grande surface, 99px pilule. Un test Rust le vérifie. */
+  --entre:cubic-bezier(.22,.8,.2,1)}
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;touch-action:pan-x pan-y;background:var(--fond);color:var(--texte);overflow:hidden;overscroll-behavior:none;
-  font:16px/1.45 var(--police);-webkit-user-select:none;user-select:none}
+  font:16px/1.45 var(--police);font-variant-numeric:tabular-nums;-webkit-user-select:none;user-select:none}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
 button:focus-visible{outline:3px solid var(--viseur);outline-offset:3px}
 [hidden]{display:none!important}
 /* Écran d'accueil et messages */
-#accueil{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end;gap:14px;background:var(--fond);
-  padding:calc(24px + var(--st)) calc(24px + var(--sr)) calc(28px + var(--sb)) calc(24px + var(--sl))}
+#accueil{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end;gap:16px;background:var(--fond);
+  padding:calc(24px + var(--st)) calc(24px + var(--sr)) calc(32px + var(--sb)) calc(24px + var(--sl))}
 #oeil{flex:1;min-height:0;display:grid;place-items:center}
 #oeil svg{width:min(56vw,38vh);height:auto}
 #paupiere{animation:cligne 5s infinite;transform-origin:60px 60px}
 @keyframes cligne{0%,94%,100%{transform:none}97%{transform:scaleY(.06)}}
 h1{font-size:30px;line-height:1.12;font-weight:680;letter-spacing:-.02em;text-wrap:balance}
 #accueil p{color:var(--doux);max-width:44ch}
-.plein{min-height:58px;padding:0 22px;border-radius:18px;background:var(--viseur);color:var(--encre);font-weight:650;font-size:17px}
-.plein:active{filter:brightness(.9)}
+.plein{min-height:56px;padding:0 24px;border-radius:99px;transition:transform .12s;background:var(--viseur);color:var(--encre);font-weight:650;font-size:17px}
+.plein:active,.conseil:active,#tete button:active,#liste button:active{transform:scale(.97)}
 /* Studio : le viseur, puis la console */
-#studio{position:fixed;inset:0;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);gap:10px;touch-action:pan-x;
-  padding:calc(10px + var(--st)) calc(12px + var(--sr)) calc(12px + var(--sb)) calc(12px + var(--sl))}
+#studio{position:fixed;inset:0;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);gap:8px;touch-action:pan-x;
+  padding:calc(8px + var(--st)) calc(12px + var(--sr)) calc(12px + var(--sb)) calc(12px + var(--sl))}
 #haut{display:flex;align-items:center;gap:8px;min-width:0}
-#etat{display:flex;align-items:center;gap:10px;min-width:0;height:44px;padding:0 16px 0 14px;border-radius:22px;background:var(--plan);margin-right:auto;font-size:15px;font-weight:620}
+#etat{display:flex;align-items:center;gap:8px;min-width:0;height:44px;padding:0 16px;border-radius:99px;background:var(--plan);margin-right:auto;font-size:15px;font-weight:620;overflow:hidden;transition:background-color .2s,color .2s}
 #etat i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--doux);transition:background .2s}
 #etat.direct{background:var(--direct);color:var(--encre)}#etat.direct i{background:var(--encre)}#etat.apercu i{background:var(--viseur)}
-#etat span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#mesure{font:560 14px/1 var(--police);color:var(--doux);font-variant-numeric:tabular-nums;white-space:nowrap}
+#etat span{flex:none;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#mesure{font:560 14px/1 var(--police);color:var(--doux);white-space:nowrap}
 #etat.direct #mesure{color:inherit}
 #mesure:empty{display:none}
-.rond{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--plan);transition:background .15s,color .15s,transform .1s}
-.rond:active{transform:scale(.92)}
-.rond[aria-pressed=true]{background:var(--viseur);color:var(--encre)}
+.rond{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--plan);transition:background-color .2s,color .2s,transform .12s}
+.rond:active{transform:scale(.97)}
+.rond[aria-pressed=true]{background:var(--haut);color:var(--viseur)}
 svg.t{width:25px;height:25px;fill:currentColor}
 /* Le viseur montre ce que voient les applications ; autour, assombri, ce que la caméra voit en plus. */
-#viseur{position:relative;overflow:hidden;border-radius:22px;background:rgb(var(--noir));touch-action:none}
+#viseur{position:relative;overflow:hidden;border-radius:var(--r3);background:rgb(var(--noir));touch-action:none}
 #vue{position:absolute;left:0;top:0;transform-origin:0 0;max-width:none}
 /* En suivi, dix positions par seconde : l'œil ne doit pas les compter. */
 .suit #vue,.suit #cadre{transition:transform .13s linear}
 #teinte{position:absolute;inset:0;mix-blend-mode:soft-light;pointer-events:none;opacity:0}
-#cadre{position:absolute;border-radius:16px;box-shadow:0 0 0 200vmax rgb(var(--noir)/.66);pointer-events:none;--c:var(--doux)}
+#cadre{position:absolute;border-radius:var(--r3);box-shadow:0 0 0 200vmax rgb(var(--noir)/.66);pointer-events:none;--c:var(--doux)}
 #cadre.apercu{--c:var(--viseur)}#cadre.direct{--c:var(--direct)}
-#cadre.direct::after{content:"";position:absolute;inset:0;border:3px solid var(--direct);border-radius:inherit}
-#coins{position:absolute;inset:0;width:100%;height:100%;overflow:visible;stroke:var(--c);transition:stroke .25s}
+/* Quand on te voit, les coins courent le long des bords et se rejoignent : huit traits, étirés par la puce graphique. */
+#lisere i{position:absolute;background:var(--direct);opacity:0;transition:transform .38s var(--entre),opacity .12s .26s}
+#lisere .h{height:3.5px;width:calc(50% - 25px);transform:scaleX(0)}#lisere .v{width:3.5px;height:calc(50% - 25px);transform:scaleY(0)}
+#lisere .n{top:-.75px}#lisere .s{bottom:-.75px}#lisere .o{left:-.75px}#lisere .e{right:-.75px}
+#lisere .h.g{left:26px;transform-origin:0 0}#lisere .h.d{right:26px;transform-origin:100% 0}
+#lisere .v.g{top:26px;transform-origin:0 0}#lisere .v.d{bottom:26px;transform-origin:0 100%}
+#cadre.direct #lisere i{transform:none;opacity:1;transition:transform .38s var(--entre),opacity .01s}
+#coins{position:absolute;inset:0;width:100%;height:100%;overflow:visible;stroke:var(--c);transition:stroke .2s}
 #coins svg{overflow:visible}
 #coins path{fill:none;stroke-width:3.5;stroke-linecap:round}
-#cadre.direct #coins{display:none}
 #tiers{position:absolute;inset:0;opacity:0;transition:opacity .2s;background:
   linear-gradient(90deg,transparent calc(33.33% - .5px),#fff8 0 calc(33.33% + .5px),transparent 0 calc(66.66% - .5px),#fff8 0 calc(66.66% + .5px),transparent 0),
   linear-gradient(transparent calc(33.33% - .5px),#fff8 0 calc(33.33% + .5px),transparent 0 calc(66.66% - .5px),#fff8 0 calc(66.66% + .5px),transparent 0)}
 .cadrage #tiers{opacity:1}
-#message{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px;text-align:center;background:rgb(var(--noir))}
+#message{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:24px;text-align:center;background:rgb(var(--noir));transition:opacity .24s var(--entre)}
+#message.parti{opacity:0;pointer-events:none}
 #message b{font-size:22px;font-weight:660;letter-spacing:-.01em}#message span{color:var(--doux);font-size:15px;max-width:32ch;text-wrap:balance}
-#dit.fini:empty{display:none}
-#avis{position:absolute;left:10px;right:10px;bottom:10px;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
-.conseil{pointer-events:auto;display:flex;align-items:center;gap:13px;max-width:430px;padding:11px 16px;border-radius:18px;background:rgb(var(--fond-rvb)/.92);font-size:15px;text-align:left;line-height:1.35}
+#avis{position:absolute;left:12px;right:12px;bottom:12px;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+.conseil{pointer-events:auto;display:flex;align-items:center;gap:12px;max-width:430px;padding:12px 16px;border-radius:var(--r2);transition:transform .12s;background:rgb(var(--fond-rvb)/.92);font-size:15px;text-align:left;line-height:1.35}
 .conseil svg{flex:none;width:28px;height:28px;fill:var(--viseur)}
 #veille{background:var(--viseur);color:var(--encre);font-weight:600}#veille svg{fill:var(--encre)}
 #veille:not([hidden])~#sens{display:none}
 #sens svg{animation:couche 3.2s ease-in-out infinite}
 @keyframes couche{0%,20%{transform:none}50%,85%{transform:rotate(-90deg)}100%{transform:none}}
 @media (orientation:landscape){#sens{display:none}}
-#dit{position:absolute;bottom:calc(100% + 8px);padding:9px 16px;border-radius:99px;background:rgb(var(--fond-rvb)/.92);font-size:15px;font-weight:600;transition:opacity .3s}
-#dit.fini{opacity:0}
+#dit{position:absolute;bottom:calc(100% + 8px);padding:8px 16px;border-radius:99px;background:rgb(var(--fond-rvb)/.92);font-size:15px;font-weight:600;transition:opacity .2s,transform .28s var(--entre)}
+#dit.fini{opacity:0;transform:translateY(8px) scale(.97)}
 /* Console : le réglage ouvert, la rangée des réglages, les gestes */
 #console{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
 #tiroir{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
 #panneau{height:92px;display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
 #panneau.choix{justify-content:center}
-#tete{display:flex;align-items:center;justify-content:center;gap:6px;height:44px}
-#tete button{min-width:44px;height:44px;padding:0 4px;border-radius:22px;font:600 15px/1 var(--police);color:var(--texte);font-variant-numeric:tabular-nums}
-#tete button span{display:grid;place-items:center;min-width:34px;height:34px;padding:0 7px;border-radius:17px;background:var(--plan);transition:background .15s}
-#tete button[aria-pressed=true]{color:var(--viseur)}#tete button[aria-pressed=true] span{background:var(--leve);min-width:44px;height:38px;border-radius:19px}
-#tete #valeur{font:640 23px/1 var(--police);font-variant-numeric:tabular-nums;color:var(--viseur)}
-#tete #valeur.repos{color:var(--texte)}
-#regle{display:block;width:100%;height:48px;touch-action:none;cursor:ew-resize;border-radius:12px;-webkit-mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent);mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent)}
+/* L'ancien réglage s'efface par-dessus pendant que le nouveau arrive : jamais de vide. */
+#tiroir{position:relative}
+#tiroir>.sortant{position:absolute;left:0;right:0;pointer-events:none}
+/* La pastille : une seule par rangée, elle glisse sous des mots qui ne bougent pas. */
+.pastille{position:absolute;left:0;top:0;width:0;border-radius:99px;background:var(--leve);pointer-events:none;will-change:transform}
+#tete{position:relative;display:flex;align-items:center;justify-content:center;gap:4px;height:44px;isolation:isolate}
+#tete button{min-width:48px;height:44px;padding:0 4px;border-radius:99px;font:600 15px/1 var(--police);color:var(--doux);transition:color .2s,transform .12s}
+#tete button[aria-pressed=true]{color:var(--texte)}
+#tete .pastille{z-index:-1}
+#tete #valeur{font:640 23px/1 var(--police);color:var(--texte)}
+#tete #valeur.repos{color:var(--doux)}
+#regle{display:block;width:100%;height:48px;touch-action:none;cursor:ew-resize;border-radius:var(--r1);-webkit-mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent);mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent)}
 #regle:focus-visible{outline:none;box-shadow:inset 0 -3px var(--viseur)}
-.rangee{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain;margin:0 -12px;padding:3px 12px}
+.rangee{position:relative;isolation:isolate;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain;margin:0 -12px;padding:4px 12px}
+.rangee .pastille{z-index:-1}
 .rangee::-webkit-scrollbar{display:none}
-.rangee>:first-child{margin-left:auto}.rangee>:last-child{margin-right:auto}
-#liste button{flex:none;min-height:44px;padding:0 17px;border-radius:22px;background:var(--plan);font-size:15px;font-weight:600}
-#liste button[aria-pressed=true]{background:var(--viseur);color:var(--encre)}
-#liste button.vignette{padding:0;background:none;border-radius:12px;font-size:13px;line-height:22px;color:var(--doux)}
-#liste .vignette canvas{display:block;width:96px;height:54px;border-radius:12px;background:var(--plan)}
-#liste .vignette[aria-pressed=true]{color:var(--viseur);background:none}#liste .vignette[aria-pressed=true] canvas{box-shadow:0 0 0 2.5px var(--viseur)}
-#reglages button{flex:none;min-width:70px;height:52px;padding:0 12px;border-radius:16px;background:var(--plan);font-size:13px;line-height:18px;color:var(--doux);white-space:nowrap;transition:background .15s}
-#reglages b{display:block;font:620 16px/20px var(--police);font-variant-numeric:tabular-nums;color:var(--texte)}
-#reglages .bouge b{color:var(--viseur)}
-#reglages button[aria-expanded=true]{background:var(--leve);color:var(--texte)}
-#gestes{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;justify-items:center;padding:2px 0}
-#gestes .cote{display:grid;justify-items:center;gap:5px;min-width:84px;font-size:13px;font-weight:560}
-#gestes .cote i{display:grid;place-items:center;width:50px;height:50px;border-radius:50%;background:var(--plan);transition:transform .1s}
-#gestes .cote:active i{transform:scale(.92)}
+.rangee>button:first-of-type{margin-left:auto}.rangee>button:last-of-type{margin-right:auto}
+#liste button{flex:none;min-width:72px;min-height:44px;padding:0 16px;border-radius:99px;font-size:15px;font-weight:600;color:var(--doux);transition:color .2s,transform .12s}
+#liste button[aria-pressed=true]{color:var(--texte)}
+#liste .pastille{background:var(--haut)}
+#liste button.vignette{padding:0;border-radius:var(--r1);font-size:13px;line-height:24px}
+#liste .vignette canvas{display:block;width:96px;height:54px;border-radius:var(--r1);background:var(--plan)}
+#liste .pastille.cerne{z-index:1;background:none;border-radius:var(--r1);box-shadow:0 0 0 2.5px var(--texte)}
+/* Au repos, des mots et des valeurs sur le fond, sans carte ; seule la pastille dit lequel est ouvert. */
+#reglages{gap:4px}
+#reglages button{flex:none;min-width:72px;height:52px;padding:0 12px;border-radius:var(--r2);font-size:13px;line-height:18px;color:var(--doux);white-space:nowrap;transition:color .2s,transform .12s}
+#reglages button:active{transform:scale(.97)}
+#reglages b{display:block;font:620 16px/20px var(--police);color:var(--doux);transition:color .2s}
+#reglages .bouge b,#reglages button[aria-expanded=true] b{color:var(--texte)}
+#reglages button[aria-expanded=true]{color:var(--texte)}
+#reglages .pastille{border-radius:var(--r2)}
+#gestes{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;justify-items:center;padding:4px 0}
+#gestes .cote{display:grid;justify-items:center;gap:4px;min-width:84px;font-size:13px;font-weight:560}
+#gestes .cote i{display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:var(--plan);transition:transform .12s}
+#gestes .cote:active i{transform:scale(.97)}
 /* Le grand bouton est le voyant : jaune en aperçu, rouge quand on te voit, creux en pause. */
-#pause{position:relative;display:grid;place-items:center;width:80px;height:80px;border-radius:50%;border:4px solid var(--texte);color:var(--texte)}
-#pause::before{content:"";position:absolute;inset:5px;border-radius:50%;background:var(--leve);transition:background .25s,transform .12s}
-#pause:active::before{transform:scale(.92)}
+#pause{position:relative;display:grid;place-items:center;width:80px;height:80px;border-radius:50%;border:4px solid var(--texte);color:var(--texte);transition:color .2s}
+#pause::before{content:"";position:absolute;inset:5px;border-radius:50%;background:var(--leve);transition:background-color .2s,transform .12s}
+#pause:active::before{transform:scale(.97)}
 #studio.apercu #pause::before{background:var(--viseur)}#studio.direct #pause::before{background:var(--direct)}
 #studio.apercu #pause,#studio.direct #pause{color:var(--encre)}
-#pause svg{position:relative;width:30px;height:30px;fill:currentColor;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
-#pause .lire,#pause[aria-pressed=true] .couper{display:none}#pause[aria-pressed=true] .lire{display:block}
+#pause svg{grid-area:1/1;position:relative;transition:opacity .12s .08s,transform .24s var(--entre);width:30px;height:30px;fill:currentColor;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
+/* Un dessin part, puis l'autre arrive. */
+#pause .lire,#pause[aria-pressed=true] .couper{opacity:0;transform:scale(.6);transition-delay:0s}#pause[aria-pressed=true] .lire{opacity:1;transform:none;transition-delay:.08s}
 /* Écran noir : les pixels OLED sont éteints */
-#noir{position:fixed;inset:0;background:#000;display:grid;place-items:center;color:#5d6868;text-align:center;font-size:15px;padding:30px}
+#noir{position:fixed;inset:0;background:#000;display:grid;place-items:center;color:#5d6868;text-align:center;font-size:15px;padding:32px}
 #noir span{transition:opacity 1.2s;max-width:26ch}
 #noir.nuit span{opacity:0}
 /* Un point qui respire et se déplace : la caméra tourne, l'écran n'est pas éteint */
 #noir b{position:absolute;width:7px;height:7px;border-radius:50%;background:var(--viseur);opacity:.5;transition:left 2s,top 2s;animation:souffle 4s ease-in-out infinite}
 #noir b.direct{background:var(--direct)}
 @keyframes souffle{50%{opacity:.16}}
-@media (prefers-reduced-motion:reduce){#paupiere,#sens svg,#noir b{animation:none}}
+/* Animations réduites : plus rien ne se déplace ni ne change de taille, il reste des fondus. Le suivi du visage n'est pas un effet. */
+@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition-property:opacity,color,background-color,stroke!important}
+  .suit #vue,.suit #cadre{transition-property:transform!important}
+  #lisere .h,#lisere .v{transform:none!important}button:active,button:active i,#pause:active::before{transform:none!important;opacity:.7}}
 @media (orientation:landscape) and (max-height:520px){
   #accueil{display:grid;grid-template-columns:1fr 1.2fr;grid-auto-rows:min-content;column-gap:32px;align-content:center}
   #oeil{grid-row:1/9}#oeil svg{width:auto;height:52vh}
   /* Couché : l'image prend toute la hauteur, les gestes passent sous le pouce droit. */
-  #studio{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 88px;gap:0 10px;padding:calc(8px + var(--st)) calc(8px + var(--sr)) calc(8px + var(--sb)) calc(8px + var(--sl))}
+  #studio{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 88px;gap:0 8px;padding:calc(8px + var(--st)) calc(8px + var(--sr)) calc(8px + var(--sb)) calc(8px + var(--sl))}
   #viseur{grid-area:1/1/4/2}
-  #haut{grid-area:1/1/2/2;z-index:1;padding:10px 10px 0;pointer-events:none}#haut>*{pointer-events:auto}
+  #haut{grid-area:1/1/2/2;z-index:1;padding:12px 12px 0;pointer-events:none}#haut>*{pointer-events:auto}
   #etat:not(.direct),#haut .rond:not([aria-pressed=true]){background:rgb(var(--fond-rvb)/.78)}
   #console{display:contents}
-  #tiroir{grid-area:3/1/4/2;z-index:1;margin:0 0 0;padding:26px 10px 8px;min-width:0;border-radius:0 0 22px 22px;background:linear-gradient(transparent,rgb(var(--noir)/.82) 60%)}
+  #tiroir{grid-area:3/1/4/2;z-index:1;padding:24px 12px 8px;min-width:0}
+  /* Le voile a une taille fixe et descend quand le réglage se ferme : il ne saute pas d'une hauteur à l'autre. */
+  #tiroir::before{content:"";position:absolute;inset:auto 0 0;height:188px;border-radius:0 0 var(--r3) var(--r3);background:linear-gradient(transparent,rgb(var(--noir)/.88) 50%);transition:transform .38s var(--entre)}
+  #tiroir.ferme::before{transform:translateY(88px)}
+  #tiroir>*{position:relative}#tiroir>.sortant{left:12px;right:12px}
   #panneau{height:88px}
+  /* Sur l'image, le gris ne se lit pas. */
+  #tete button,#liste button,#reglages button,#reglages b{color:var(--texte)}
+  /* Le message se tient au-dessus du réglage ouvert. */
+  #message::after{content:"";flex:none;height:96px}
   /* Entre les boutons, le doigt atteint l'image. */
   #tiroir,#panneau{pointer-events:none}#tiroir button,#regle{pointer-events:auto}
-  #gestes{grid-area:1/2/4/3;grid-template:1fr auto 1fr/1fr;padding:4px 0}
+  #gestes{grid-area:1/2/4/3;grid-template:1fr auto 1fr/1fr}
   #gestes .cote{min-width:0}#pause{grid-row:2;width:76px;height:76px}#tourner{grid-row:1}#eteindre{grid-row:3}
   #avis{bottom:auto;top:64px;align-items:flex-start}#dit{position:static}
 }
@@ -162,8 +192,8 @@ svg.t{width:25px;height:25px;fill:currentColor}
   <div id="viseur">
     <video id="vue" playsinline muted autoplay></video>
     <div id="teinte"></div>
-    <div id="cadre"><div id="tiers"></div><svg id="coins" aria-hidden="true"><svg><path d="M1 26V17A16 16 0 0 1 17 1h9"/></svg><svg x="100%"><path d="M-1 26V17A16 16 0 0 0-17 1h-9"/></svg><svg y="100%"><path d="M1-26v9A16 16 0 0 0 17-1h9"/></svg><svg x="100%" y="100%"><path d="M-1-26v9A16 16 0 0 1-17-1h-9"/></svg></svg></div>
-    <div id="message" hidden><b></b><span></span></div>
+    <div id="cadre"><div id="tiers"></div><div id="lisere"><i class="h n g"></i><i class="h n d"></i><i class="h s g"></i><i class="h s d"></i><i class="v o g"></i><i class="v o d"></i><i class="v e g"></i><i class="v e d"></i></div><svg id="coins" aria-hidden="true"><svg><path d="M1 26V17A16 16 0 0 1 17 1h9"/></svg><svg x="100%"><path d="M-1 26V17A16 16 0 0 0-17 1h-9"/></svg><svg y="100%"><path d="M1-26v9A16 16 0 0 0 17-1h9"/></svg><svg x="100%" y="100%"><path d="M-1-26v9A16 16 0 0 1-17-1h-9"/></svg></svg></div>
+    <div id="message" class="parti"><b></b><span></span></div>
     <div id="avis">
       <div id="dit" class="fini" role="status"></div>
       <button id="veille" class="conseil" hidden><svg aria-hidden="true"><use href="#i-doigt"/></svg><span></span></button>
@@ -218,8 +248,16 @@ function screen(title, text, button) {
   $('accueil').hidden = false; $('studio').hidden = true; bright();
 }
 function state(text, live) {
-  if ($('etat').children[1].textContent !== text) $('etat').children[1].textContent = text;
-  $('etat').className = $('studio').className = $('cadre').className = $('noir').lastElementChild.className = live || '';
+  const box = $('etat'), word = box.children[1], from = word.textContent !== text && box.offsetWidth;
+  box.className = $('studio').className = $('cadre').className = $('noir').lastElementChild.className = live || '';
+  if (word.textContent === text) return;
+  word.textContent = text;
+  if (!from) return;
+  // La pastille s'étire jusqu'à sa nouvelle taille. Elle est seule dans sa rangée : rien d'autre n'est remis en page.
+  word.animate([{ opacity: .35 }, { opacity: 1 }], { duration: 200 });
+  springs.get(box)?.play?.cancel(); springs.delete(box); box.style.width = '';
+  glide(box, [box.offsetWidth], ([w]) => ({ width: w + 'px' }), LARGE, [from]);
+  box.style.width = '';
 }
 
 /* Figer netteté, lumière et couleurs : chaque navigateur n'offre qu'une partie de ces réglages. */
@@ -371,7 +409,8 @@ function show() {
   if (!up) state('Connexion…'); else if (lastErr) state('Problème'); else if (micTrack) state(want.used ? 'En direct, micro ouvert' : 'Micro écouté', 'direct'); else if (want.paused) state('En pause'); else if (!want.live) state('En veille'); else if (want.used) state('En direct', 'direct'); else state('Aperçu', 'apercu');
   // Pas d'image : on dit pourquoi, à sa place.
   const [a, b] = !up ? ['Connexion…', 'Le PC ne répond plus. La page réessaie toute seule.'] : lastErr ? ["Pas d'image", lastErr] : want.paused ? ['En pause', 'Les applications voient une image fixe.'] : !want.live ? ['En veille', 'Personne ne regarde. La caméra se rouvre dès qu\'une application en a besoin.'] : [];
-  $('message').hidden = !a; $('message').firstElementChild.textContent = a || ''; $('message').lastElementChild.textContent = b || '';
+  $('message').className = a ? '' : 'parti'; $('message').setAttribute('aria-hidden', !a);
+  if (a) { $('message').firstElementChild.textContent = a; $('message').lastElementChild.textContent = b; }
   studio();
 }
 
@@ -467,6 +506,68 @@ $('tourner').onclick = () => {
 /* Le PC garde le dernier mot : on lui demande, il renvoie l'état complet. */
 const ask = o => { if (chan?.readyState === 'open') chan.send(JSON.stringify({ ask: o })); };
 
+/* Mouvement -------------------------------------------------------------- */
+/* Un ressort calculé d'avance puis confié au navigateur : la vidéo et la liaison ne le ralentissent pas.
+   Interrompu, il repart de sa position et de sa vitesse. Mêmes constantes que SLIDE et LARGE dans `src/motion.rs`. */
+const calm = matchMedia('(prefers-reduced-motion:reduce)'), SLIDE = [.30, .86], LARGE = [.36, 1], springs = new WeakMap();
+const curve = (d, v, [period, damp]) => {
+  const w = 2 * Math.PI / period;
+  if (damp >= 1) return t => { const b = v + w * d, e = Math.exp(-w * t); return [(d + b * t) * e, (b - w * (d + b * t)) * e]; };
+  const a = damp * w, f = w * Math.sqrt(1 - damp * damp), b = (v + a * d) / f;
+  return t => { const e = Math.exp(-a * t), s = Math.sin(f * t), c = Math.cos(f * t); return [(d * c + b * s) * e, ((b * f - a * d) * c - (d * f + a * b) * s) * e]; };
+};
+/* `to` : les nombres visés ; `style` en fait des propriétés CSS. */
+function glide(el, to, style, kind, from) {
+  const old = springs.get(el);
+  if (old && !from && to.every((x, i) => Math.abs(x - old.to[i]) < .5)) return;
+  // L'heure de l'animation, pas la nôtre : elle démarre une ou deux images après l'appel.
+  const t = old?.play ? (old.play.currentTime ?? old.span * 1000) / 1000 : 0, live = old?.play && old.play.playState !== 'finished' && t < old.span;
+  const start = from ? from.map(x => [x, 0]) : old ? old.to.map((x, i) => live ? (([d, v]) => [x + d, v])(old.go[i](t)) : [x, 0]) : to.map(x => [x, 0]);
+  old?.play?.cancel();
+  Object.assign(el.style, style(to));
+  const go = to.map((x, i) => curve(start[i][0] - x, start[i][1], kind));
+  let n = 0;
+  if (!calm.matches && !document.hidden) for (n = 40; n > 0 && go.every(g => Math.abs(g(n / 60)[0]) < .3); n--);
+  const span = n && (n + 1) / 60;
+  const play = n ? el.animate(Array.from({ length: n + 2 }, (_, i) => style(to.map((x, k) => i > n ? x : x + go[k](i / 60)[0]))), { duration: span * 1000 }) : null;
+  springs.set(el, { to, go, span, play });
+}
+/* Pose la pastille d'une rangée sous le bouton choisi ; sans choix, elle s'efface. */
+function pill(box, on, ring) {
+  let p = box.querySelector(':scope>.pastille');
+  if (!p) { p = document.createElement('i'); p.className = 'pastille'; box.prepend(p); }
+  p.classList.toggle('cerne', !!ring);
+  if (on && !on.offsetWidth) return;
+  const fade = +(p.style.opacity || 0); p.style.opacity = on ? 1 : 0;
+  if (!on) return;
+  const e = ring ? on.firstChild : on;
+  p.style.height = e.offsetHeight + 'px';
+  const at = [on.offsetLeft, on.offsetTop, e.offsetWidth];
+  // Une largeur qui ne change pas n'est pas animée : il ne reste qu'un déplacement, sans mise en page.
+  const wide = springs.get(p)?.to[2] !== at[2];
+  glide(p, at, ([x, y, w]) => ({ transform: `translate(${x}px,${y}px)`, ...(wide && { width: w + 'px' }) }), SLIDE, fade ? null : at);
+}
+/* Le réglage quitté s'efface pendant que le nouveau entre, du côté d'où il vient. */
+let shownKey;
+function enter(before) {
+  const box = $('panneau'), keys = Object.keys(KNOBS), side = Math.sign(keys.indexOf(openKey) - keys.indexOf(before.key));
+  $('tiroir').querySelectorAll('.sortant').forEach(e => e.remove());
+  const flat = !before.key || !openKey, shift = calm.matches ? 'none' : flat ? 'translateY(12px)' : `translateX(${side * 24}px)`, back = calm.matches ? 'none' : flat ? 'translateY(12px)' : `translateX(${side * -24}px)`;
+  if (before.copy) {
+    $('tiroir').append(before.copy); before.copy.style.top = before.top + 'px'; before.copy.querySelector('#liste').scrollLeft = before.scroll;
+    before.copy.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: back }], { duration: 140, easing: 'ease-out', fill: 'forwards' }).onfinish = () => before.copy.remove();
+  }
+  if (openKey) { box.getAnimations().forEach(a => a.cancel()); box.animate([{ opacity: 0, transform: shift }, { opacity: 1, transform: 'none' }], { duration: 280, delay: before.copy ? 40 : 0, easing: 'cubic-bezier(.22,.8,.2,1)', fill: 'backwards' }); }
+}
+function leaving() {
+  const box = $('panneau');
+  if (shownKey === undefined || box.hidden) return { key: shownKey };
+  const copy = box.cloneNode(true), from = box.querySelectorAll('canvas');
+  copy.querySelectorAll('canvas').forEach((c, i) => { if (from[i].width) c.getContext('2d').drawImage(from[i], 0, 0); });
+  copy.inert = true; copy.className += ' sortant';
+  return { key: shownKey, copy, top: box.offsetTop, scroll: $('liste').scrollLeft };
+}
+
 /* Studio ---------------------------------------------------------------- */
 /* Un réglage est soit une bague graduée, soit une liste. N'apparaissent que ceux qui agissent sur ce téléphone. */
 let looks = [], openKey = innerWidth > innerHeight ? '' : 'zoom', local = {}, said;
@@ -523,16 +624,25 @@ function cells() {
       return b;
     }));
   }
-  for (const b of box.children) {
+  for (const b of box.querySelectorAll('button')) {
     const n = KNOBS[b.dataset.k], cur = n.list ? n.list().find(x => x[1]) : null;
     const v = n.list ? (b.dataset.k === 'lock' ? (want.lock ? 'Figé' : 'Auto') : cur ? cur[0] : b.dataset.k === 'look' ? 'À toi' : 'Aucune') : n.text(val(b.dataset.k));
     if (b.firstChild.textContent !== v) b.firstChild.textContent = v;
     b.className = (n.list ? /look|back|lock/.test(b.dataset.k) && cur !== n.list()[0] && !n.list()[0]?.[1] : val(b.dataset.k) !== n.rest) ? 'bouge' : '';
     b.setAttribute('aria-expanded', b.dataset.k === openKey);
   }
+  pill(box, [...box.children].find(b => b.dataset.k === openKey));
 }
 
 function panel() {
+  if (shownKey === openKey) return fill();
+  const before = leaving();
+  $('tiroir').classList.toggle('ferme', !openKey);
+  fill();
+  if (shownKey !== undefined) enter(before);
+  shownKey = openKey;
+}
+function fill() {
   const n = KNOBS[openKey];
   $('panneau').hidden = !n;
   if (!n) return;
@@ -551,21 +661,23 @@ function panel() {
       box.scrollLeft = 0;
       thumbs();
     }
-    items.forEach((i, x) => { box.children[x].onclick = i[2]; box.children[x].setAttribute('aria-pressed', i[1]); });
+    const all = box.querySelectorAll('button');
+    items.forEach((i, x) => { all[x].onclick = i[2]; all[x].setAttribute('aria-pressed', i[1]); });
+    const on = items.findIndex(i => i[1]); pill(box, all[on], items[on]?.[3]);
     return;
   }
   const v = val(openKey), head = $('tete'), marks = openKey === 'zoom' ? optics() : [], sig = openKey + marks;
   if (head.sig !== sig) {
     head.sig = sig;
     head.replaceChildren(...(marks.length > 1 ? marks.map(m => {
-      const b = document.createElement('button'); b.append(document.createElement('span')); b.m = m;
+      const b = document.createElement('button'); b.m = m;
       b.onclick = () => { local.zoom = { v: m, until: Date.now() + 500 }; ask({ optic: m }); studio(); };
       return b;
     }) : [Object.assign(document.createElement('button'), { id: 'valeur', title: 'Remettre au départ', onclick: () => turn(openKey, KNOBS[openKey].rest) })]));
   }
   if (marks.length > 1) {
     const now = marks.filter(m => m <= v + 0.005).pop() ?? marks[0];
-    for (const b of head.children) { const on = b.m === now; b.firstChild.textContent = on ? comma(v) + '×' : comma(b.m).replace(/,0$/, ''); b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', 'Zoom ' + comma(b.m)); }
+    for (const b of head.querySelectorAll('button')) { const on = b.m === now; b.textContent = on ? comma(v) + '×' : comma(b.m).replace(/,0$/, ''); b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', 'Zoom ' + comma(b.m)); if (on) pill(head, b); }
   } else { head.firstChild.textContent = n.text(v); head.firstChild.className = v === n.rest ? 'repos' : ''; }
   ruler(n, v);
 }
@@ -619,11 +731,23 @@ function ruler(n, v) {
 /* Vignettes : le même calcul que `yuy2::adjust` sur le PC, sur l'image du moment. */
 function thumbs() {
   if (openKey !== 'look' || $('panneau').hidden || !track || !$('noir').hidden || !$('vue').videoWidth) return;
-  const v = $('vue'), W = 96, H = 54, s = thumbs.c ??= Object.assign(document.createElement('canvas'), { width: W, height: H }), g = s.getContext('2d', { willReadFrequently: true });
-  const [x, y, w, h] = (want.crop || [0, 0, 1000, 1000]).map((n, i) => n / 1000 * (i % 2 ? v.videoHeight : v.videoWidth));
-  g.drawImage(v, x, y, w, h, 0, 0, W, H);
-  const src = g.getImageData(0, 0, W, H);
-  [...$('liste').children].forEach((b, i) => { const c = b.firstChild; if (!looks[i] || !c.getContext) return; const out = new ImageData(new Uint8ClampedArray(src.data), W, H); grade(out.data, looks[i][1]); c.getContext('2d').putImageData(out, 0, 0); });
+  // Une vignette par image affichée : le calcul ne retient jamais un mouvement en cours.
+  cancelAnimationFrame(thumbs.next);
+  const W = 96, H = 54, all = [...$('liste').querySelectorAll('canvas')];
+  let src, i = 0;
+  const one = () => {
+    if (!src) {
+      const v = $('vue'), s = thumbs.c ??= Object.assign(document.createElement('canvas'), { width: W, height: H }), g = s.getContext('2d', { willReadFrequently: true });
+      const [x, y, w, h] = (want.crop || [0, 0, 1000, 1000]).map((n, i) => n / 1000 * (i % 2 ? v.videoHeight : v.videoWidth));
+      if (!w) return;
+      g.drawImage(v, x, y, w, h, 0, 0, W, H);
+      src = g.getImageData(0, 0, W, H);
+    } else if (looks[i]) {
+      const out = new ImageData(new Uint8ClampedArray(src.data), W, H); grade(out.data, looks[i][1]); all[i].getContext('2d').putImageData(out, 0, 0); i++;
+    }
+    if (i < all.length && looks[i]) thumbs.next = requestAnimationFrame(one);
+  };
+  thumbs.next = requestAnimationFrame(one);
 }
 function grade(d, l) {
   const gamma = 2 ** (-l.light * .9), slope = 1 + l.contrast * .6, sat = 1 + l.sat * (l.sat > 0 ? .8 : 1), cb = -14 / 224 * l.warm, cr = 11 / 224 * l.warm;

@@ -9,6 +9,7 @@ mod net;
 mod pace;
 mod rtc;
 mod screen;
+mod motion;
 mod theme;
 mod ui;
 mod video;
@@ -131,7 +132,9 @@ fn main() {
         rtc::stop();
         h.save();
         let _ = std::fs::remove_file(socket());
-        std::process::exit(0)
+        // Sortie directe : `exit` démonterait le pilote graphique pendant que la fenêtre dessine encore, d'où un plantage de temps en temps.
+        // Tout ce qui compte est déjà enregistré.
+        unsafe { libc::_exit(0) }
     };
     // Les ordres arrivent de l'icône ou d'un second lancement, fenêtre ouverte ou non.
     let (otx, orx) = channel::<Order>();

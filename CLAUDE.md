@@ -31,12 +31,18 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Le PC envoie l'état voulu complet par le canal de données ; le téléphone l'applique.
 - Couleurs : écrites une seule fois dans `src/theme.rs`, posées dans la page à la place de `/*jetons*/`. Le téléphone emploie Inter (`assets/inter-page.woff2`, 26 Ko, extrait latin de `InterVariable.ttf` fait avec fontTools) et les dessins Phosphor du PC, copiés en `<symbol>` dans la page.
 - Le cadre est annoncé au téléphone au plus dix fois par seconde (`Hub::publish`) ; pendant un geste, la page le calcule elle-même (`guess`).
+- Échelle unique : espacements 4, 8, 12, 16, 24, 32, 48 ; rayons `COMMANDE` 8, `CARTE` 12, `GRAND` 16 (`src/theme.rs`), sinon pilule. Le test `echelle_unique` refuse tout autre espacement ou rayon dans la page. L'écran du code QR n'y est pas encore pour ses espacements.
+- Mouvement (`src/motion.rs`, repris dans `glide` sur la page) : ressorts exacts et interruptibles, `LARGE` (380 ms, panneau et direct) et `SLIDE` (260 ms, sélecteurs). Dans la fenêtre, passer par `spring`, `fade` ou `linger`, jamais par `animate_bool` d'egui : « réduire les animations » du bureau n'agit que là. Sur la page, tout ce qui se déplace est animé par `transform` ; seules les largeurs de pastilles et du voyant font exception.
+- Panneau : `Plan` calcule les deux dispositions, fermée et ouverte, et le ressort glisse de l'une à l'autre.
+- En direct, les quatre coins jaunes s'allongent et se rejoignent en cadre rouge (`bracket` sur le PC, `#lisere` sur le téléphone).
+- Au repos, le jaune se limite au grand bouton, au voyant, aux coins et au repère de la bague, plus un outil allumé ou un conseil. Une sélection est blanche ou grise.
+- Les chiffres d'`assets/InterVariable.ttf` sont de largeur fixe : egui ne sait pas activer `tnum`, la table des caractères pointe donc vers les dessins `.tf` (fait avec fontTools).
 - Taille de fenêtre, panneau et onglet sont gardés dans `Config`, écrits à la fermeture.
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 27 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
-- `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`, et `MIRETTE_DIRECT=Discord` pour imiter une application qui regarde).
+- `cargo test --release` : 30 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`, et `MIRETTE_DIRECT=Discord` pour imiter une application qui regarde). `MIRETTE_GESTE=panneau|direct|page` avec `MIRETTE_FIGE=0.133` photographie un mouvement figé 133 ms après son départ ; `MIRETTE_CHRONO=1` écrit le temps de calcul de chaque image.
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
 ## Versions publiées
