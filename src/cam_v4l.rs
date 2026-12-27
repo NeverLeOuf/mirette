@@ -56,6 +56,7 @@ fn run(hub: &Arc<Hub>, path: &str) -> std::io::Result<()> {
     (sub[0], sub[2]) = (CLIENT_USAGE, 1);
     let counts = ioctl(&f, VIDIOC_SUBSCRIBE_EVENT, &mut sub).is_ok();
     hub.update(|s| { s.v4l = V4l::Ready(path.into()); s.v4l_users = !counts as u32 });
+    let mut old = None;
     let mut buf = vec![0u8; (w * h * 2) as usize];
     loop {
         if counts {
@@ -64,7 +65,7 @@ fn run(hub: &Arc<Hub>, path: &str) -> std::io::Result<()> {
                 if e[0] == CLIENT_USAGE { let n = e[2]; hub.update(|s| s.v4l_users = n) }
             }
         }
-        hub.wait(Duration::from_millis(if hub.get().v4l_users > 0 { 100 } else { 500 }));
+        old = hub.wait_new(old, Duration::from_millis(if hub.get().v4l_users > 0 { 100 } else { 500 }));
         if hub.get().cfg.size() != (w, h) || !std::path::Path::new(path).exists() { return Ok(()) }
         hub.render(&mut buf, w, h);
         match f.write(&buf) {

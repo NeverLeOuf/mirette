@@ -87,6 +87,13 @@ impl Decoder {
         let post = hw.then(|| (pipe.by_name("post").unwrap(), pipe.by_name("size").unwrap()));
         let d = Decoder { pipe, src, post, shape: (target(hub), Turn::None), pending, start: Instant::now(), hw };
         d.apply();
+        // Les fils de GStreamer passent devant le reste du PC, eux aussi.
+        if let Some(b) = d.pipe.bus() {
+            b.set_sync_handler(|_, m| {
+                if let gst::MessageView::StreamStatus(s) = m.view() { if s.get().0 == gst::StreamStatusType::Enter { crate::rang::monter() } }
+                gst::BusSyncReply::Pass
+            });
+        }
         d.pipe.set_state(gst::State::Playing).map_err(|_| "le décodeur refuse de démarrer".to_string())?;
         Ok(d)
     }

@@ -1,9 +1,9 @@
 //! Liaison WebRTC avec le téléphone : une seule à la fois, la dernière gagne.
-use crate::{hub::{Hub, Info}, net, pace::Pace, video::Decoder, yuy2::Turn};
+use crate::{hub::{GRACE, Hub, Info, Link}, net, pace::Pace, video::Decoder, yuy2::Turn};
 use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr, UdpSocket},
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, Receiver, RecvTimeoutError, Sender}},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -16,6 +16,11 @@ pub enum Ev {
 }
 
 static CURRENT: Mutex<Option<(Sender<Ev>, JoinHandle<()>)>> = Mutex::new(None);
+
+/// Numéro de la liaison en cours, zéro s'il n'y en a pas. Le téléphone le compare au sien pour savoir,
+/// quand plus rien ne répond, si c'est le Wi-Fi qui a calé ou le PC qui l'a oublié.
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+pub fn serial() -> u64 { SERIAL.load(Ordering::Relaxed) }
 
 /// Coupe la liaison en cours et attend que ses ports soient libres.
 pub fn stop() {
@@ -82,20 +87,21 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
 
     let (tx, rx) = mpsc::channel();
     let alive = Arc::new(AtomicBool::new(true));
-    let mut socks = vec![];
+    let (mut socks, mut readers) = (vec![], vec![]);
     for (_, ip) in net::addresses() {
         let Ok(s) = UdpSocket::bind((ip, port)) else { continue };
-        grow_buffer(&s);
+        tune_socket(&s);
         s.set_read_timeout(Some(Duration::from_millis(100))).ok();
         let (r, tx, alive, local) = (s.try_clone().map_err(|e| e.to_string())?, tx.clone(), alive.clone(), s.local_addr().unwrap());
-        std::thread::spawn(move || {
+        readers.push(std::thread::spawn(move || {
+            crate::rang::monter();
             let mut b = [0u8; 2048];
             while alive.load(Ordering::Relaxed) {
                 if let Ok((n, from)) = r.recv_from(&mut b) {
                     if tx.send(Ev::Packet(from, local, b[..n].to_vec())).is_err() { break }
                 }
             }
-        });
+        }));
         socks.push((local, s));
     }
     if socks.is_empty() { return Err(format!("le port {port} est déjà pris")) }
@@ -103,14 +109,19 @@ pub fn accept(hub: &Arc<Hub>, sdp: &str, name: String) -> Result<String, String>
     *hub.phone_tx.lock().unwrap() = Some(tx.clone());
     let h = hub.clone();
     let j = std::thread::Builder::new().name("rtc".into()).spawn(move || {
-        if let Err(e) = run(&h, rtc, &rx, &socks, name) { eprintln!("liaison : {e}") }
+        crate::rang::monter();
+        // L'heure ne se répète pas, même si Mirette redémarre.
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+        SERIAL.store(id, Ordering::Relaxed);
+        let silence = run(&h, rtc, &rx, &socks, name, id).unwrap_or_else(|e| { eprintln!("liaison : {e}"); Duration::ZERO });
+        SERIAL.store(0, Ordering::Relaxed);
         alive.store(false, Ordering::Relaxed);
+        // Un paquet vide réveille chaque lecteur : le port est libre tout de suite pour la liaison suivante.
+        for (local, s) in &socks { let _ = s.send_to(&[], local); }
         drop(socks);
-        // Les lecteurs rendent le port au plus tard après leur délai de lecture.
-        std::thread::sleep(Duration::from_millis(120));
+        for r in readers { let _ = r.join(); }
         *h.phone_tx.lock().unwrap() = None;
-        h.update(|s| { s.phone = None; s.stats = Default::default(); s.pulse.clear() });
-        h.clear();
+        h.lost(silence);
     }).unwrap();
     *cur = Some((tx, j));
     Ok(tune(&answer, kbps, crate::video::high_ready()))
@@ -120,20 +131,39 @@ fn warn(text: String) {
     std::thread::spawn(move || std::process::Command::new("notify-send").args(["-a", "Mirette", "-i", "mirette", "Mirette", &text]).status());
 }
 
-/// Une image clé arrive en rafale : le tampon par défaut peut déborder.
-fn grow_buffer(s: &UdpSocket) {
-    use std::os::fd::AsRawFd;
-    let n: libc::c_int = 4 << 20;
-    unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, &n as *const _ as _, 4) };
+/// Safari ne donne pas le niveau de batterie : faute de mieux, un seul rappel après vingt minutes d'appel. Compté sur
+/// toutes les liaisons, car le téléphone peut se reconnecter en route. Appelée chaque seconde.
+fn plug(hub: &Hub, name: &str) -> bool {
+    static TIME: Mutex<(String, u32)> = Mutex::new((String::new(), 0));
+    if hub.get().phone.as_ref().is_none_or(|p| p.cams.is_empty() || p.battery.is_some()) { return false }
+    let mut t = TIME.lock().unwrap();
+    if t.0 != name { *t = (name.into(), 0) }
+    t.1 = t.1.saturating_add(1);
+    t.1 == 20 * 60
 }
 
-fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, UdpSocket)], name: String) -> Result<(), String> {
+/// Une image clé arrive en rafale : le tampon par défaut peut déborder. Et nos demandes de renvoi, minuscules,
+/// passent devant le reste sur un Wi-Fi chargé (marque EF, rangée dans la file « vidéo » du Wi-Fi).
+fn tune_socket(s: &UdpSocket) {
+    use std::os::fd::AsRawFd;
+    let set = |level, name, n: libc::c_int| unsafe { libc::setsockopt(s.as_raw_fd(), level, name, &n as *const _ as _, 4) };
+    set(libc::SOL_SOCKET, libc::SO_RCVBUF, 4 << 20);
+    set(libc::IPPROTO_IP, libc::IP_TOS, 0xb8);
+}
+
+/// Silence au-delà duquel trop d'images manquent pour espérer les rattraper une à une.
+const HOLE: Duration = Duration::from_millis(200);
+
+fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, UdpSocket)], name: String, id: u64) -> Result<Duration, String> {
     let (mut chan, mut mid): (Option<ChannelId>, Option<Mid>) = (None, None);
     let mut dec: Option<(Decoder, &'static str)> = None;
     let mut audio: Option<crate::mic_pw::Decoder> = None;
     let (mut sw, mut need_key, mut asked) = (false, true, Instant::now() - Duration::from_secs(9));
     let (mut frames, mut bytes, mut since) = (0u32, 0usize, Instant::now());
     let mut low = false;
+    // Dernier paquet reçu. `hurry` : une image clé ferait gagner du temps, mais on montre ce qui vient.
+    let (mut heard, mut hurry) = (Instant::now(), false);
+    let (mut old_quiet, mut cut) = (false, false);
     // Images reçues qui attendent leur tour.
     let mut pace = Pace::default();
     let mut queue: VecDeque<(Instant, Vec<u8>, Instant, Turn)> = VecDeque::new();
@@ -158,13 +188,23 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                 Output::Event(e) => match e {
                     Event::Connected => {
                         connected = true;
-                        hub.update(|s| { s.phone = Some(Info { name: name.clone(), ..Default::default() }); s.cfg.paired = true; s.linked = Some(Instant::now()); s.error.clear() });
+                        hub.update(|s| { 
+                            // Le même téléphone qui revient garde ses objectifs à l'écran en attendant qu'il les redise.
+                            if s.phone.as_ref().is_none_or(|p| p.name != name) { s.phone = Some(Info { name: name.clone(), ..Default::default() }) }
+                            s.link = Link::Live;
+                            s.cfg.paired = true; s.linked = Some(Instant::now()); s.error.clear() });
                         hub.save();
                     }
-                    Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed => return Ok(()),
+                    // Cet état peut se rétablir seul : la liaison garde son sursis.
+                    Event::IceConnectionStateChange(st) => cut = st == IceConnectionState::Disconnected,
+                    Event::Closed => return Ok(heard.elapsed()),
                     Event::MediaAdded(m) => if m.kind == MediaKind::Video { mid = Some(m.mid) },
-                    Event::ChannelOpen(id, _) => { chan = Some(id); hub.sync(true) }
-                    Event::ChannelClose(_) => return Ok(()),
+                    Event::ChannelOpen(c, _) => {
+                        chan = Some(c);
+                        if let Some(mut c) = rtc.channel(c) { let _ = c.write(false, format!(r#"{{"t":"link","n":{id}}}"#).as_bytes()); }
+                        hub.sync(true)
+                    }
+                    Event::ChannelClose(_) => return Ok(heard.elapsed()),
                     Event::ChannelData(d) => {
                         #[derive(serde::Deserialize)]
                         struct Wish { ask: Ask }
@@ -172,6 +212,8 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                         struct Ask { cam: Option<String>, torch: Option<bool>, paused: Option<bool>, auto: Option<bool> }
                         #[derive(serde::Deserialize)]
                         struct Ping { ping: u64 }
+                        #[derive(serde::Deserialize)]
+                        struct Bye { #[allow(dead_code)] bye: bool }
                         // Le téléphone vérifie que nous sommes toujours là, surtout après une mise en veille.
                         if let Ok(Ping { ping }) = serde_json::from_slice(&d.data) {
                             if let Some(mut c) = rtc.channel(d.id) { let _ = c.write(false, format!(r#"{{"t":"pong","n":{ping}}}"#).as_bytes()); }
@@ -180,7 +222,11 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                             if let Some(t) = ask.torch { hub.update(|s| s.lens.torch = t) }
                             if let Some(p) = ask.paused { hub.update(|s| s.paused = p) }
                             if let Some(a) = ask.auto { hub.update(|s| if a { s.cfg.auto = true } else { s.by_hand() }); hub.save() }
-                        } else if let Ok(i) = serde_json::from_slice::<Info>(&d.data) {
+                        } else if serde_json::from_slice::<Bye>(&d.data).is_ok() {
+                            hub.left();
+                            return Ok(Duration::ZERO);
+                        } else {
+                            let i = match Info::read(&d.data) { Ok(i) => i, Err(e) => { eprintln!("message du téléphone illisible : {e}"); continue } };
                             let name = name.clone();
                             // Une seule alerte par décharge : la fenêtre est souvent cachée pendant un appel.
                             match i.battery {
@@ -203,6 +249,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                         // Sans indication, le sens n'a pas changé. str0m donne l'angle de l'image reçue, pas celui qui la redresse.
                         if let Some(o) = d.ext_vals.video_orientation { turn = match o { Deg0 => Turn::None, Deg270 => Turn::Right, Deg180 => Turn::Half, Deg90 => Turn::Left } }
                         frames += 1;
+                        hurry = false;
                         bytes += d.data.len();
                         if !d.contiguous { need_key = true }
                         if d.is_keyframe() { need_key = false }
@@ -221,7 +268,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                 },
             }
         };
-        if need_key && connected && hub.get().live_wanted() && asked.elapsed() > Duration::from_millis(300) {
+        if (need_key || hurry) && connected && hub.get().live_wanted() && asked.elapsed() > Duration::from_millis(300) {
             if let Some(mut w) = mid.and_then(|m| rtc.writer(m)) {
                 asked = Instant::now();
                 let _ = w.request_keyframe(None, KeyframeRequestKind::Pli);
@@ -231,6 +278,9 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
         if since.elapsed() >= Duration::from_secs(1) {
             let t = since.elapsed().as_secs_f32();
             { let mut s = hub.get(); s.stats.fps = frames as f32 / t; s.stats.kbps = bytes as f32 * 8.0 / 1000.0 / t; s.beat() }
+            #[cfg(feature = "essai")]
+            if std::env::var_os("MIRETTE_MESURE").is_some() { let s = hub.get(); eprintln!("mesure {:.1} ms sur le PC, {:.0} i/s, {:.0} kbit/s", s.stats.pc_ms, s.stats.fps, s.stats.kbps) }
+            if hub.get().in_use() && plug(hub, &name) { warn(format!("{name} filme depuis vingt minutes et ne dit pas où en est sa batterie. Pense à le brancher.")) }
             (frames, bytes, since) = (0, 0, Instant::now());
             hub.repaint();
             if let Some(e) = dec.as_ref().and_then(|(d, _)| d.error()) {
@@ -240,6 +290,16 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                 queue.clear();
             }
         }
+        // Tant qu'il filme, le téléphone ne se tait jamais ; sinon il donne signe de vie toutes les trois secondes.
+        let quiet = connected && heard.elapsed() > Duration::from_millis(if frames > 0 || hub.get().live_wanted() { 1000 } else { 5000 });
+        if quiet != old_quiet {
+            old_quiet = quiet;
+            let at = Instant::now().checked_sub(heard.elapsed()).unwrap_or(born);
+            hub.update(|s| s.link = if quiet { Link::Quiet(at) } else { Link::Live });
+        }
+        if cut && heard.elapsed() > GRACE { return Ok(heard.elapsed()) }
+        // Figée trop longtemps, l'image ferait croire que tout va bien.
+        if quiet && heard.elapsed() > GRACE && hub.latest().is_some() { hub.clear() }
         let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(250));
         let wait = queue.front().map_or(wait, |q| wait.min(q.0.saturating_duration_since(Instant::now())));
         let ev = if wait.is_zero() { rx.try_recv().map_err(|_| RecvTimeoutError::Timeout) } else { rx.recv_timeout(wait) };
@@ -247,6 +307,9 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
             Ok(Ev::Packet(source, destination, b)) => {
                 if let Ok(contents) = b.as_slice().try_into() {
                     let i = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
+                    // Retour après une coupure : trop de paquets perdus pour les redemander.
+                    if heard.elapsed() > HOLE && dec.is_some() { hurry = true }
+                    heard = Instant::now();
                     if rtc.accepts(&i) { rtc.handle_input(i).map_err(err)? }
                 }
             }
@@ -261,7 +324,7 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                         Output::Timeout(_) => break,
                     }
                 }
-                return Ok(());
+                return Ok(heard.elapsed());
             }
             Err(_) => rtc.handle_input(Input::Timeout(Instant::now())).map_err(err)?,
         }

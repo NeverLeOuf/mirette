@@ -2461,6 +2461,7 @@ dependencies = [
  "serde_json",
  "str0m",
  "tract-onnx",
+ "zbus",
 ]
 
 [[package]]

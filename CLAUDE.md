@@ -13,7 +13,11 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Débit visé : `Config::kbps`, 11 Mbit/s en 1080p30. Mesuré à 14 : 7 ms de retard en plus et une cadence irrégulière. La 4K ne sert qu'à filmer ; la sortie reste en 1080p.
 - Cadence (`src/pace.rs`) : chaque image est retenue quelques millisecondes (8 en moyenne au plus), selon l'irrégularité mesurée du réseau.
 - Écran du téléphone : Safari n'accorde `wakeLock` que juste après un toucher. La page le redemande à chaque geste et affiche un bouton jaune tant qu'elle ne l'a pas ; le PC l'affiche aussi (`Info::doze`). La vidéo cachée à la NoSleep.js ne marche pas avec WebRTC.
-- Le téléphone envoie un « ping » toutes les 3 s et au retour de veille ; sans réponse en 1,5 s, il se reconnecte.
+- Coupures (`Link` dans `src/hub.rs`, `probe` dans la page) : sans réponse à son « ping » en 1 s, le téléphone demande `/la` en HTTPS. PC injoignable : le Wi-Fi a calé, il garde la liaison, qui repart seule. Autre numéro de liaison : le PC l'a oublié, il en ouvre une autre aussitôt. Le PC garde l'image figée, le téléphone et « Reconnexion… » pendant 10 s (`GRACE`), puis montre l'écran d'attente. Une page fermée envoie « bye » : pas de sursis.
+- Messages du téléphone : passer par `Info::read`, qui ignore les champs `null`. Safari ne mesure pas `totalEncodeTime` : avant, tout le message était perdu.
+- `applyConstraints` efface les réglages de l'appel précédent : `tune()` envoie toujours l'état complet, taille comprise. Ne jamais l'appeler réglage par réglage.
+- Batterie : Safari ne la donne pas. Un rappel de branchement après 20 minutes d'appel la remplace (`plug` dans `src/rtc.rs`).
+- Priorité (`src/rang.rs`) : les fils de l'image demandent une priorité haute à rtkit.
 - Aperçu (`src/screen.rs`) : l'image YUY2 est convertie par un shader, en pleine définition.
 - « Suivre » (`src/follow.rs`) : visages cherchés 4 fois par seconde par rustface (modèle `assets/visages.bin`), sur l'image déjà recadrée puis ramenée aux coordonnées du téléphone. Tout geste sur le cadre reprend la main (`State::by_hand`).
 - Rendu (`yuy2::adjust`) : une table par composante, sur l'image finale, donc identique avec ou sans carte graphique.
@@ -27,7 +31,7 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 24 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo test --release` : 26 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 

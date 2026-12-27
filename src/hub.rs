@@ -118,13 +118,38 @@ pub struct Info {
     pub ev: Option<[f32; 3]>,
     pub battery: Option<f32>,
     pub charging: bool,
-    pub encode_ms: f32,
+    /// Safari ne mesure pas ce temps.
+    pub encode_ms: Option<f64>,
     pub hidden: bool,
     /// Rien n'empêche l'écran du téléphone de s'éteindre.
     pub doze: bool,
     /// Ce qui bride l'image selon le téléphone : « bandwidth », « cpu » ou rien.
     pub limit: String,
     pub error: String,
+}
+
+impl Info {
+    /// Un navigateur envoie `null` pour ce qu'il ne sait pas mesurer. Un seul champ vide ne doit pas faire perdre le message.
+    pub fn read(data: &[u8]) -> Result<Info, serde_json::Error> {
+        let mut v: serde_json::Value = serde_json::from_slice(data)?;
+        if let Some(o) = v.as_object_mut() { o.retain(|_, v| !v.is_null()) }
+        serde_json::from_value(v)
+    }
+}
+
+/// Durée pendant laquelle on attend le téléphone, image figée, avant de montrer l'écran d'attente puis le code.
+pub const GRACE: Duration = Duration::from_secs(10);
+
+/// Où en est la liaison avec le téléphone.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Link {
+    #[default]
+    None,
+    Live,
+    /// Plus rien n'arrive, mais la liaison existe : elle reprendra sans rien renégocier.
+    Quiet(Instant),
+    /// La liaison est tombée : le téléphone en ouvre une autre.
+    Back(Instant),
 }
 
 /// Réglages propres à l'optique du téléphone, remis à zéro quand on en change.
@@ -158,6 +183,7 @@ pub enum V4l {
 pub struct State {
     pub cfg: Config,
     pub phone: Option<Info>,
+    pub link: Link,
     pub lens: Lens,
     pub stats: Stats,
     pub paused: bool,
@@ -245,7 +271,7 @@ impl Hub {
     }
     fn with(cfg: Config) -> Arc<Hub> {
         Arc::new(Hub {
-            st: Mutex::new(State { cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
+            st: Mutex::new(State { cfg, phone: None, link: Link::None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
             latest: Mutex::new(None),
             fresh: Condvar::new(),
             phone_tx: Mutex::new(None),
@@ -336,7 +362,32 @@ impl Hub {
     pub fn latest(&self) -> Option<Arc<Frame>> {
         self.latest.lock().unwrap().clone()
     }
+    /// La liaison est tombée. Le téléphone revient presque toujours en moins d'une seconde : l'image reste figée et la
+    /// fenêtre garde ses réglages jusqu'à la fin du sursis. Un silence déjà long l'entame d'autant.
+    pub fn lost(self: &Arc<Self>, silence: Duration) {
+        let at = Instant::now();
+        let left = GRACE.saturating_sub(silence);
+        let was = self.update(|s| if s.link == Link::None { false } else { s.link = Link::Back(at); true });
+        if !was { return }
+        let h = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(left);
+            h.update(|s| if s.link == Link::Back(at) { s.forget() });
+            if h.get().link == Link::None { h.clear() }
+        });
+    }
+    /// Le téléphone a fermé la page : pas de retour à attendre.
+    pub fn left(&self) {
+        self.update(State::forget);
+        self.clear();
+    }
+    /// Attend une image plus récente que `old`, au plus `d`.
+    pub fn wait_new(&self, old: Option<Instant>, d: Duration) -> Option<Instant> {
+        let g = self.fresh.wait_timeout_while(self.latest.lock().unwrap(), d, |f| f.as_ref().map(|f| f.at) == old).unwrap().0;
+        g.as_ref().map(|f| f.at)
+    }
     /// Attend une image, au plus `d`.
+    #[cfg(test)]
     pub fn wait(&self, d: Duration) {
         drop(self.fresh.wait_timeout(self.latest.lock().unwrap(), d).unwrap());
     }
@@ -353,9 +404,17 @@ impl Hub {
 }
 
 impl State {
+    fn forget(&mut self) {
+        (self.link, self.phone, self.stats) = (Link::None, None, Stats::default());
+        self.pulse.clear();
+    }
+    /// L'image est figée, mais elle va revenir.
+    pub fn waiting(&self) -> bool {
+        !self.phone.as_ref().is_some_and(|p| p.hidden) && matches!(self.link, Link::Quiet(t) | Link::Back(t) if t.elapsed() < GRACE)
+    }
     /// Retard total estimé, du capteur à l'application, hors capteur lui-même.
     pub fn delay(&self) -> f32 {
-        self.stats.pc_ms + self.stats.rtt_ms / 2.0 + self.phone.as_ref().map_or(0.0, |p| p.encode_ms)
+        self.stats.pc_ms + self.stats.rtt_ms / 2.0 + self.phone.as_ref().map_or(0.0, |p| p.encode_ms.unwrap_or(0.0) as f32)
     }
     pub fn beat(&mut self) {
         let v = (self.stats.fps, self.delay());
@@ -400,4 +459,41 @@ fn idle(w: u32, h: u32) -> Arc<Vec<u8>> {
         crate::yuy2::scale(&src, 1280, 720, crate::yuy2::Crop::full(1280, 720), false, &mut dst, w, h);
         Arc::new(dst)
     }).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Safari ne mesure ni l'encodage ni la batterie : le reste du message doit passer quand même.
+    #[test]
+    fn message_de_safari() {
+        let i = Info::read(br#"{"cams":[{"id":"a","label":"Avant"}],"cam":"a","torch":false,"lock":false,"mic_error":"","zoom":[1,5,0.1],"ev":null,"battery":null,"charging":false,"encode_ms":null,"hidden":true,"doze":null,"limit":"","error":""}"#).unwrap();
+        assert_eq!((i.cams.len(), i.cam.as_str(), i.hidden, i.encode_ms, i.battery), (1, "a", true, None, None));
+        assert_eq!(Info::read(br#"{"encode_ms":4.5}"#).unwrap().encode_ms, Some(4.5));
+        assert!(Info::read(b"[1]").is_err());
+    }
+    #[test]
+    fn sursis() {
+        let hub = Hub::for_test();
+        let show = |h: &Hub| h.publish(Frame { w: 2, h: 1, data: vec![16, 128, 16, 128], at: Instant::now() });
+        let on = |h: &Hub| h.update(|s| { s.phone = Some(Info::default()); s.link = Link::Live });
+        // Une liaison jamais établie ne laisse rien derrière elle.
+        hub.lost(Duration::ZERO);
+        assert!(hub.get().link == Link::None);
+        // Il revient pendant le sursis : ni l'image ni le téléphone n'ont disparu.
+        on(&hub); show(&hub);
+        hub.lost(GRACE - Duration::from_millis(100));
+        assert!(hub.get().waiting() && hub.get().phone.is_some() && hub.latest().is_some());
+        hub.update(|s| s.link = Link::Live);
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(hub.get().phone.is_some() && hub.latest().is_some());
+        // Il ne revient pas.
+        hub.lost(GRACE - Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(hub.get().phone.is_none() && hub.latest().is_none());
+        // Il a fermé la page.
+        on(&hub); show(&hub);
+        hub.left();
+        assert!(hub.get().phone.is_none() && hub.latest().is_none());
+    }
 }

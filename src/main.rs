@@ -7,6 +7,7 @@ mod hub;
 mod mic_pw;
 mod net;
 mod pace;
+mod rang;
 mod rtc;
 mod screen;
 mod ui;

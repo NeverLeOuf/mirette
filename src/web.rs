@@ -96,6 +96,8 @@ fn answer(hub: &Arc<Hub>, r: &Req) -> (&'static str, &'static str, Vec<u8>) {
         ("GET", "/") => ("200 OK", "text/html; charset=utf-8", PAGE.into()),
         ("GET", "/icon.png") => ("200 OK", "image/png", ICON.into()),
         ("GET", "/manifest.json") => ("200 OK", "application/manifest+json", MANIFEST.into()),
+        // Le téléphone, sans réponse, demande si le PC est joignable et s'il tient encore leur liaison.
+        ("GET", "/la") => ("200 OK", "text/plain; charset=utf-8", crate::rtc::serial().to_string().into_bytes()),
         ("POST", "/offer") => {
             let Ok(o) = serde_json::from_slice::<Offer>(&r.body) else { return ("400 Bad Request", "text/plain; charset=utf-8", "Demande illisible.".into()) };
             if !same(&o.key, &hub.get().cfg.token) {
