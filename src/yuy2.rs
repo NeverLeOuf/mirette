@@ -82,14 +82,34 @@ pub fn turn(src: &[u8], w: u32, h: u32, t: Turn, mirror: bool) -> (Vec<u8>, u32,
     (out, dw, dh)
 }
 
+/// Place d'une image `w`×`h` au centre d'un cadre, proportions gardées : x, y, largeur, hauteur.
+pub fn fit((w, h): (u32, u32), (dw, dh): (u32, u32)) -> (u32, u32, u32, u32) {
+    let k = (dw as f32 / w as f32).min(dh as f32 / h as f32);
+    let (tw, th) = ((((w as f32 * k).round() as u32).min(dw) & !1).max(2), ((h as f32 * k).round() as u32).clamp(1, dh));
+    ((dw - tw) / 2 & !1, (dh - th) / 2, tw, th)
+}
+
+/// Réduit de moitié en moyennant : sans cela, une forte réduction fait scintiller les détails.
+pub fn halve(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let (nw, nh, line) = ((w / 2) & !1, h / 2, w as usize * 2);
+    let mut out = Vec::with_capacity((nw * nh * 2) as usize);
+    for rows in src.chunks_exact(line * 2).take(nh as usize) {
+        let (a, b) = rows.split_at(line);
+        for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+            let m = |i: usize, j: usize| ((a[i] as u32 + a[j] as u32 + b[i] as u32 + b[j] as u32 + 2) / 4) as u8;
+            out.extend([m(0, 2), m(1, 5), m(4, 6), m(3, 7)]);
+        }
+    }
+    (out, nw, nh)
+}
+
 /// Bilinéaire sur la luminance, au plus proche sur la couleur. Garde les proportions, bandes noires autour.
 pub fn scale(src: &[u8], sw: u32, sh: u32, c: Crop, mirror: bool, dst: &mut [u8], dw: u32, dh: u32) {
     for p in dst.chunks_exact_mut(4) { p.copy_from_slice(&[16, 128, 16, 128]) }
     let stride = sw as usize * 2;
     if c.w < 2 || c.h < 2 || c.x + c.w > sw || c.y + c.h > sh || src.len() < stride * sh as usize || dst.len() < (dw * dh * 2) as usize { return }
-    let k = (dw as f32 / c.w as f32).min(dh as f32 / c.h as f32);
-    let (tw, th) = ((((c.w as f32 * k).round() as u32).min(dw) & !1).max(2), ((c.h as f32 * k).round() as u32).clamp(1, dh));
-    let (ox, oy) = (((dw - tw) / 2 & !1) as usize, ((dh - th) / 2) as usize);
+    let (ox, oy, tw, th) = fit((c.w, c.h), (dw, dh));
+    let (ox, oy) = (ox as usize, oy as usize);
     // Même taille : rien à calculer.
     if !mirror && (tw, th) == (c.w, c.h) && c.x % 2 == 0 {
         for y in 0..th as usize {
@@ -150,6 +170,15 @@ pub fn from_nv12(luma: &[u8], ls: usize, chroma: &[u8], cs: usize, w: usize, h: 
         for ((o, l), c) in row.chunks_exact_mut(4).zip(l.chunks_exact(2)).zip(c.chunks_exact(2)) {
             o.copy_from_slice(&[l[0], c[0], l[1], c[1]]);
         }
+    }
+}
+
+/// Même chose quand le décodeur sépare U et V. Ne sert que si la carte graphique lâche en route.
+pub fn from_i420(luma: &[u8], ls: usize, u: &[u8], v: &[u8], cs: usize, w: usize, h: usize, out: &mut Vec<u8>) {
+    out.resize(w * h * 2, 0);
+    for ((row, l), y) in out.chunks_exact_mut(w * 2).zip(luma.chunks(ls)).zip(0..) {
+        let (Some(u), Some(v)) = (u.get(y / 2 * cs..), v.get(y / 2 * cs..)) else { return };
+        for (((o, l), u), v) in row.chunks_exact_mut(4).zip(l.chunks_exact(2)).zip(u).zip(v) { o.copy_from_slice(&[l[0], *u, l[1], *v]) }
     }
 }
 

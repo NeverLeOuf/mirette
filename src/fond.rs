@@ -1,5 +1,6 @@
 //! Arrière-plan : le flouter ou le remplacer, et éclairer la personne. Tout est calculé sur le PC.
 //! Une silhouette de 256×144 est cherchée sur chaque image, puis étirée à la taille de la vidéo.
+//! Ce fichier est le repli par le processeur ; la carte graphique fait la même chose dans `gpu.rs`.
 use crate::hub::Hub;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
@@ -68,7 +69,7 @@ impl Fond {
     pub fn apply(&mut self, hub: &Hub, data: &mut [u8], w: usize, h: usize) {
         let (back, glow) = { let s = hub.get(); (s.cfg.back, s.cfg.glow.clamp(0.0, 1.0)) };
         if back == Back::None && glow == 0.0 { self.mask.clear(); return }
-        prepare();
+        if !hub.gpu.hoped() { prepare() }
         let known = self.silhouette(data, w, h);
         // Sans silhouette, on ne laisse pas voir la pièce : toute l'image est floutée.
         let mask = if known { Plane { w: MW, h: MH, v: self.mask.iter().map(|m| (smooth(*m) * 255.0) as u8).collect() } } else { Plane { w: 2, h: 2, v: vec![if back == Back::None { 255 } else { 0 }; 4] } };
@@ -88,9 +89,9 @@ impl Fond {
         let grid = blur.as_ref().map(|b| (steps(b[0].w, w), steps(b[0].w, w / 2), steps(b[0].h, h)));
         let line = w * 2;
         let band = h.div_ceil(std::thread::available_parallelism().map_or(3, |n| n.get().clamp(2, 6)));
-        std::thread::scope(|s| for (n, part) in data.chunks_mut(line * band).enumerate() {
+        rayon::scope(|s| for (n, part) in data.chunks_mut(line * band).enumerate() {
             let (mask, mx, my, blur, grid, lit) = (&mask, &mx, &my, &blur, &grid, &lit);
-            s.spawn(move || {
+            s.spawn(move |_| {
                 let (mut mid, mut m) = (vec![], vec![0u8; w]);
                 let mut bg = [vec![0u8; w], vec![0u8; w / 2], vec![0u8; w / 2]];
                 for (i, row) in part.chunks_exact_mut(line).enumerate() {
@@ -175,7 +176,7 @@ fn blurred(data: &[u8], w: usize, h: usize, mask: &Plane, radius: usize) -> [Pla
             p[3][i] = k;
         }
     }
-    std::thread::scope(|s| for c in &mut p { s.spawn(move || for _ in 0..3 { slide(c, sw, sh, radius) }); });
+    rayon::scope(|s| for c in &mut p { s.spawn(move |_| for _ in 0..3 { slide(c, sw, sh, radius) }); });
     std::array::from_fn(|c| Plane { w: sw, h: sh, v: p[c].iter().zip(&p[3]).map(|(v, k)| (v / k + 0.5) as u8).collect() })
 }
 
@@ -200,7 +201,7 @@ fn slide(v: &mut [f32], w: usize, h: usize, r: usize) {
 }
 
 /// L'image choisie, recadrée pour remplir la vidéo, en YUY2.
-fn cover(p: &image::RgbImage, w: usize, h: usize) -> Vec<u8> {
+pub fn cover(p: &image::RgbImage, w: usize, h: usize) -> Vec<u8> {
     let k = (w as f32 / p.width() as f32).max(h as f32 / p.height() as f32);
     let (cw, ch) = (((w as f32 / k) as u32).clamp(1, p.width()), ((h as f32 / k) as u32).clamp(1, p.height()));
     let part = image::imageops::crop_imm(p, (p.width() - cw) / 2, (p.height() - ch) / 2, cw, ch).to_image();
@@ -237,6 +238,15 @@ pub fn choose(hub: &Hub) -> Option<Result<(), String>> {
         Ok(())
     };
     Some(read().map_err(|e| { eprintln!("{} : {e}", path.display()); "Cette image n'a pas pu être lue.".into() }))
+}
+
+#[cfg(test)]
+pub fn load_now() { MODEL.get_or_init(|| load().ok()); }
+#[cfg(test)]
+pub fn infer(t: &[f32]) -> TractResult<Vec<f32>> {
+    load_now();
+    let r = MODEL.get().unwrap().as_ref().unwrap().run(tvec!(Tensor::from_shape(&[1, 3, MH, MW], t)?.into()))?;
+    Ok(r[0].to_plain_array_view::<f32>()?.iter().copied().collect())
 }
 
 #[cfg(test)]

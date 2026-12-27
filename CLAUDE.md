@@ -5,11 +5,15 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 ## Choix faits
 - PC : Rust, Linux d'abord (testé sur KDE Wayland, carte AMD). Téléphone : une simple page web (`web/index.html`), rien à installer.
 - WebRTC par str0m, H.264, page servie en HTTPS avec un certificat auto-signé. Le QR code porte le jeton dans le fragment de l'adresse.
+- Mise en forme de l'image (`src/gpu.rs`, `src/gpu.wgsl`) : recadrage, rotation, miroir, pleine échelle, arrière-plan, lampe, rendu et tailles de sortie, en shaders par `wgpu` (Vulkan, Direct3D 12 prévu pour Windows). Ce module ne connaît pas le `Hub`. À la moindre erreur, repli sur le processeur (`by_cpu` dans `src/video.rs`), puis nouvel essai 3 s plus tard.
+- Silhouette sur la carte graphique (`src/silhouette.rs`) : le fichier ONNX est traduit en une suite de calculs. Un autre modèle peut demander des opérations qui n'y sont pas ; `Net::new` le dit alors, et tout reste flou.
+- Ne pas appeler `create_buffer_init` de wgpu : il arrête l'application si la carte vient de lâcher. Utiliser `gpu::filled`.
+- L'image principale suit le réglage (`Config::size`). Une application qui demande une autre taille reçoit sa propre image (`Frame::more`).
 - Décodage GStreamer sur la carte graphique (`vah264dec` → `vapostproc` → NV12), repli processeur. NV12 → YUY2 dans `src/yuy2.rs` : le pilote AMD refuse YUY2 en sortie de `vapostproc`.
 - Caméra virtuelle PipeWire (`src/cam_pw.rs`). Sortie v4l2loopback facultative (`src/cam_v4l.rs`) pour les apps Chromium, où la caméra PipeWire est coupée par défaut.
 - La caméra du téléphone se ferme quand personne ne regarde. `Hub::live_wanted()` décide ; elle reste ouverte 6 s après la connexion pour que le débit se stabilise.
 - Réponse WebRTC (`tune` dans `src/rtc.rs`) : H.264 annoncé au niveau 5.2 et profil High en tête. Les réglages par défaut de str0m (niveau 3.1, pas de profil 640c) brident l'iPhone. Sans décodeur capable (`video::high_ready`), le profil simple passe devant : OpenH264 garde une image en réserve en High.
-- Rotation : le téléphone envoie l'image telle que le capteur la voit, avec un angle (extension `video-orientation`). Le PC la redresse (`yuy2::turn`), par le processeur : le cadre est d'abord découpé par la carte graphique. Refuser l'extension pour que le téléphone tourne l'image lui-même n'est pas sûr : dans notre essai, Chromium n'envoyait alors plus rien. Attention, str0m nomme l'angle de l'image reçue, pas celui qui la redresse.
+- Rotation : le téléphone envoie l'image telle que le capteur la voit, avec un angle (extension `video-orientation`). Le PC la redresse (`yuy2::turn`), par le processeur en repli : le cadre est d'abord découpé par la carte graphique. Refuser l'extension pour que le téléphone tourne l'image lui-même n'est pas sûr : dans notre essai, Chromium n'envoyait alors plus rien. Attention, str0m nomme l'angle de l'image reçue, pas celui qui la redresse.
 - Débit visé : `Config::kbps`, 11 Mbit/s en 1080p30. Mesuré à 14 : 7 ms de retard en plus et une cadence irrégulière. La 4K ne sert qu'à filmer ; la sortie reste en 1080p.
 - Cadence (`src/pace.rs`) : chaque image est retenue quelques millisecondes (8 en moyenne au plus), selon l'irrégularité mesurée du réseau.
 - Écran du téléphone : Safari n'accorde `wakeLock` que juste après un toucher. La page le redemande à chaque geste et affiche un bouton jaune tant qu'elle ne l'a pas ; le PC l'affiche aussi (`Info::doze`). La vidéo cachée à la NoSleep.js ne marche pas avec WebRTC.
@@ -27,8 +31,9 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 24 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo test --release` : 35 tests. Ceux des shaders demandent Vulkan ; `mesa-vulkan-drivers` suffit, sans carte graphique. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
+- `mirette --mesure` : temps de chaque effet sur la carte graphique. `MIRETTE_LOGICIEL=1` accepte une carte imitée, pour les essais.
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
 ## Versions publiées
@@ -41,6 +46,7 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - Pas de Windows : il faudrait remplacer PipeWire, le décodage VA-API, l'icône et les commandes système.
 
 ## Mesuré, téléphone simulé sur le même PC
+Shaders : jamais mesurés sur une vraie carte graphique. L'objectif de Charles est de 2 ms par image.
 1080p : 17 ms en médiane, environ 5 % d'un cœur, 88 Mo. Ne compte ni le capteur du téléphone ni le Wi-Fi.
 Dans le cloud, liaison coupée sans prévenir : image revenue en 2 s. Wi-Fi imité (0 à 20 ms d'à-coups) : 95 % des images à moins de 36 ms d'écart, contre 46 sans la cadence ; le PC ajoute environ 14 ms, contre 9.
 Dans le cloud, sans carte graphique : 2,1 ms par recherche de visages, 1,1 ms par image pour le rendu en 1080p.

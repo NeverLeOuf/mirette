@@ -1,5 +1,5 @@
 //! État partagé entre le téléphone, les sorties caméra et la fenêtre.
-use crate::fond::Back;
+use crate::{fond::Back, gpu::Pixels};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -183,11 +183,12 @@ pub struct State {
     pub error: String,
 }
 
-/// Image YUY2, lignes serrées.
+/// Image YUY2, lignes serrées, à la taille du réglage. `more` : la même aux autres tailles demandées.
 pub struct Frame {
     pub w: u32,
     pub h: u32,
-    pub data: Vec<u8>,
+    pub data: Pixels,
+    pub more: Vec<(u32, u32, Pixels)>,
     pub at: Instant,
 }
 
@@ -200,6 +201,7 @@ pub struct Hub {
     pub egui: Mutex<Option<egui::Context>>,
     sent: Mutex<String>,
     pub sound: Mutex<crate::mic_pw::Sound>,
+    pub gpu: Arc<crate::gpu::Shared>,
     /// Image d'arrière-plan choisie.
     pub picture: Mutex<Option<Arc<image::RgbImage>>>,
 }
@@ -253,6 +255,7 @@ impl Hub {
             egui: Mutex::new(None),
             sent: Mutex::new(String::new()),
             sound: Default::default(),
+            gpu: Default::default(),
             picture: Default::default(),
         })
     }
@@ -344,11 +347,15 @@ impl Hub {
     /// Remplit `dst` avec ce que les applications doivent voir, à la taille voulue.
     pub fn render(&self, dst: &mut [u8], w: u32, h: u32) {
         let paused = self.get().paused;
-        match self.latest().filter(|_| !paused) {
-            Some(f) if (f.w, f.h) == (w, h) && f.data.len() == dst.len() => dst.copy_from_slice(&f.data),
-            Some(f) => crate::yuy2::scale(&f.data, f.w, f.h, crate::yuy2::Crop::full(f.w, f.h), false, dst, w, h),
-            None => dst.copy_from_slice(&idle(w, h)),
+        let Some(f) = self.latest().filter(|_| !paused) else { return dst.copy_from_slice(&idle(w, h)) };
+        let ready = std::iter::once((f.w, f.h, &f.data)).chain(f.more.iter().map(|m| (m.0, m.1, &m.2))).find(|m| (m.0, m.1) == (w, h) && m.2.len() == dst.len());
+        if let Some(m) = ready { return dst.copy_from_slice(m.2) }
+        let (mut small, mut fw, mut fh) = (None::<Vec<u8>>, f.w, f.h);
+        while fw >= w * 2 && fh >= h * 2 {
+            let (s, a, b) = crate::yuy2::halve(small.as_deref().unwrap_or(&f.data), fw, fh);
+            (small, fw, fh) = (Some(s), a, b);
         }
+        crate::yuy2::scale(small.as_deref().unwrap_or(&f.data), fw, fh, crate::yuy2::Crop::full(fw, fh), false, dst, w, h);
     }
 }
 

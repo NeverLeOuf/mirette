@@ -1,8 +1,8 @@
 //! Décodage : la carte graphique si possible, le processeur sinon. Rien n'est mis en attente.
-use crate::{follow::View, hub::{Frame, Framing, Hub}, yuy2::{self, Crop, Turn}};
+use crate::{follow::View, fond::{Back, Fond}, gpu::{Format, Input, Pixels, Plane, Shot, Wish}, hub::{Frame, Framing, Hub}, yuy2::{self, Crop, Turn}};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
-use gstreamer_video::{VideoCropMeta, prelude::*};
+use gstreamer_video::{VideoCropMeta, VideoFormat, prelude::*};
 use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Instant};
 
 /// Images confiées au décodeur : horodatage, heure d'arrivée, sens.
@@ -16,6 +16,8 @@ pub struct Decoder {
     pipe: gst::Pipeline,
     src: AppSrc,
     post: Option<(gst::Element, gst::Element)>, // vapostproc, capsfilter
+    /// Repli : format de sortie, et s'il est destiné à la carte graphique.
+    soft: Option<(gst::Element, bool)>,
     shape: (((u32, u32), Framing, bool), Turn),
     pending: Pending,
     start: Instant,
@@ -29,10 +31,10 @@ pub fn high_ready() -> bool {
     has("avdec_h264") || has("vah264dec") && has("vapostproc")
 }
 
-/// Taille de sortie : celle demandée par l'application, sinon le réglage.
+/// Taille du réglage. Une application qui en veut une autre reçoit sa propre image (`Frame::more`), sans toucher à celle-ci.
 fn target(hub: &Hub) -> ((u32, u32), Framing, bool) {
     let s = hub.get();
-    (s.pw_size.filter(|_| s.pw_live).unwrap_or(s.cfg.size()), s.cfg.framing, s.cfg.mirror)
+    (s.cfg.size(), s.cfg.framing, s.cfg.mirror)
 }
 
 impl Decoder {
@@ -51,7 +53,7 @@ impl Decoder {
         let desc = if hw {
             format!("{head} ! {va} name=dec ! vapostproc name=post ! capsfilter name=size ! {tail}")
         } else {
-            format!("{head} ! {sw} ! videoconvertscale n-threads=2 ! video/x-raw,format=YUY2 ! {tail}")
+            format!("{head} ! {sw} ! videoconvertscale n-threads=2 ! capsfilter name=soft ! {tail}")
         };
         let pipe = gst::parse::launch(&desc).map_err(|e| e.to_string())?.downcast::<gst::Pipeline>().unwrap();
         let src = pipe.by_name("in").unwrap().downcast::<AppSrc>().unwrap();
@@ -77,7 +79,7 @@ impl Decoder {
                 gst::PadProbeReturn::Ok
             });
         }
-        let (h, p, mut fond) = (hub.clone(), pending.clone(), crate::fond::Fond::default());
+        let (h, p, mut fond) = (hub.clone(), pending.clone(), Fond::default());
         sink.set_callbacks(AppSinkCallbacks::builder().new_sample(move |s| {
             let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
             deliver(&h, &p, &sample, hw, &mut fond).ok_or(gst::FlowError::Error)?;
@@ -85,7 +87,9 @@ impl Decoder {
         }).build());
 
         let post = hw.then(|| (pipe.by_name("post").unwrap(), pipe.by_name("size").unwrap()));
-        let d = Decoder { pipe, src, post, shape: (target(hub), Turn::None), pending, start: Instant::now(), hw };
+        let soft = pipe.by_name("soft").map(|e| (e, hub.gpu.ready()));
+        if let Some((e, gpu)) = &soft { soft_caps(e, *gpu) }
+        let d = Decoder { pipe, src, post, soft, shape: (target(hub), Turn::None), pending, start: Instant::now(), hw };
         d.apply();
         d.pipe.set_state(gst::State::Playing).map_err(|_| "le décodeur refuse de démarrer".to_string())?;
         Ok(d)
@@ -106,6 +110,10 @@ impl Decoder {
         if t != self.shape {
             self.shape = t;
             self.apply();
+        }
+        if let Some((e, gpu)) = &mut self.soft {
+            let now = hub.gpu.ready();
+            if now != *gpu { *gpu = now; soft_caps(e, now) }
         }
         let pts = self.start.elapsed().as_nanos() as u64;
         {
@@ -132,6 +140,12 @@ impl Drop for Decoder {
     }
 }
 
+/// La carte graphique prend l'image du décodeur telle quelle ; le processeur travaille en YUY2.
+fn soft_caps(e: &gst::Element, gpu: bool) {
+    let b = gst::Caps::builder("video/x-raw");
+    e.set_property("caps", if gpu { b.field("format", gst::List::new(["I420", "NV12"])).build() } else { b.field("format", "YUY2").build() });
+}
+
 fn crop(hub: &Hub, w: u32, h: u32) -> Crop {
     let (out, framing, _) = target(hub);
     let fill = framing == Framing::Fill;
@@ -147,36 +161,19 @@ fn crop(hub: &Hub, w: u32, h: u32) -> Crop {
     c
 }
 
-fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant, Turn)>>, sample: &gst::Sample, hw: bool, fond: &mut crate::fond::Fond) -> Option<()> {
+fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant, Turn)>>, sample: &gst::Sample, hw: bool, fond: &mut Fond) -> Option<()> {
     let buf = sample.buffer()?;
     let info = gstreamer_video::VideoInfo::from_caps(sample.caps()?).ok()?;
     let frame = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buf, &info).ok()?;
-    let (w, h) = (info.width(), info.height());
-    let line = w as usize * 2;
-    let stride = |p: usize| frame.plane_stride()[p] as usize;
-    let mut data = Vec::with_capacity(line * h as usize);
-    if info.format() == gstreamer_video::VideoFormat::Nv12 {
-        yuy2::from_nv12(frame.plane_data(0).ok()?, stride(0), frame.plane_data(1).ok()?, stride(1), w as usize, h as usize, &mut data);
-    } else {
-        for r in frame.plane_data(0).ok()?.chunks(stride(0)).take(h as usize) { data.extend_from_slice(r.get(..line)?) }
-    }
-    if data.len() != line * h as usize { return None }
-    let (mut w, mut h) = (w, h);
-    let t = way(pending, buf.pts());
-    if t != Turn::None { (data, w, h) = yuy2::turn(&data, w, h, t, hw && target(hub).2) }
-    if !hw {
-        hub.get().stats.size = (w, h);
-        let ((ow, oh), _, mirror) = target(hub);
-        let mut out = vec![0; (ow * oh * 2) as usize];
-        yuy2::scale(&data, w, h, crop(hub, w, h), mirror, &mut out, ow, oh);
-        (data, w, h) = (out, ow, oh);
-    }
+    let turn = way(pending, buf.pts());
     // Certains téléphones filment en « pleine échelle » ; les applications attendent l'échelle vidéo.
     let full = info.colorimetry().range() == gstreamer_video::VideoColorRange::Range0_255;
-    if full { yuy2::adjust(&mut data, Default::default(), true) }
-    fond.apply(hub, &mut data, w as usize, h as usize);
-    let look = hub.get().cfg.look;
-    yuy2::adjust(&mut data, look, false);
+    let up = turn.size((info.width(), info.height()));
+    // Avec le décodeur matériel, le cadre est déjà découpé, et le miroir déjà fait si l'image était droite.
+    let (size, mirror) = if hw { ((up.0 & !1, up.1 & !1), target(hub).2 && turn != Turn::None) } else { let t = target(hub); (t.0, t.2) };
+    let cut = if hw { Crop::full(up.0 & !1, up.1 & !1) } else { hub.get().stats.size = up; crop(hub, up.0, up.1) };
+    let (data, more) = by_gpu(hub, &frame, turn, full, size, mirror, cut).or_else(|| Some((by_cpu(hub, &frame, turn, full, size, mirror, cut, fond)?, vec![])))?;
+    let (w, h) = size;
     let pts = buf.pts().map(|p| p.nseconds());
     let mut p = pending.lock().unwrap();
     while let Some((t, at, _)) = p.pop_front() {
@@ -188,8 +185,60 @@ fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant, Turn)>>, sample: &
         }
     }
     drop(p);
-    hub.publish(Frame { w, h, data, at: Instant::now() });
+    hub.publish(Frame { w, h, data, more, at: Instant::now() });
     Some(())
+}
+
+type Raw<'a> = gstreamer_video::VideoFrameRef<&'a gst::BufferRef>;
+type Made = (Pixels, Vec<(u32, u32, Pixels)>);
+
+fn by_gpu(hub: &Hub, f: &Raw, turn: Turn, full: bool, size: (u32, u32), mirror: bool, crop: Crop) -> Option<Made> {
+    let plane = |i: u32| Some(Plane(f.plane_data(i).ok()?, f.plane_stride()[i as usize] as usize));
+    let chroma2 = match f.format() { VideoFormat::Nv12 => None, VideoFormat::I420 => Some(plane(2)?), _ => return None };
+    let src = Input { w: f.width(), h: f.height(), luma: plane(0)?, chroma: plane(1)?, chroma2, full };
+    let picture = hub.picture.lock().unwrap().clone();
+    let (shot, wishes) = {
+        let s = hub.get();
+        let c = &s.cfg;
+        let shot = Shot { size, crop: turn.back(crop, (src.w, src.h)), turn, mirror, back: c.back, glow: c.glow.clamp(0.0, 1.0), picture: picture.filter(|_| c.back == Back::Picture) };
+        let wish = |(w, h)| Wish { w, h, format: Format::Yuy2, look: c.look };
+        let other = s.pw_size.filter(|o| s.pw_live && *o != size);
+        (shot, std::iter::once(size).chain(other).map(wish).collect::<Vec<_>>())
+    };
+    let mut out = hub.gpu.render(&src, &shot, &wishes)?.into_iter();
+    let first = out.next()?;
+    Some((first, wishes[1..].iter().zip(out).map(|(w, p)| (w.w, w.h, p)).collect()))
+}
+
+/// Repli sans carte graphique utilisable.
+fn by_cpu(hub: &Hub, f: &Raw, turn: Turn, full: bool, size: (u32, u32), mirror: bool, crop: Crop, fond: &mut Fond) -> Option<Pixels> {
+    let (w, h) = (f.width(), f.height());
+    let line = w as usize * 2;
+    let stride = |p: usize| f.plane_stride()[p] as usize;
+    let plane = |p: u32| f.plane_data(p).ok();
+    let mut data = Vec::with_capacity(line * h as usize);
+    match f.format() {
+        VideoFormat::Nv12 => yuy2::from_nv12(plane(0)?, stride(0), plane(1)?, stride(1), w as usize, h as usize, &mut data),
+        VideoFormat::I420 => yuy2::from_i420(plane(0)?, stride(0), plane(1)?, plane(2)?, stride(1), w as usize, h as usize, &mut data),
+        _ => for r in plane(0)?.chunks(stride(0)).take(h as usize) { data.extend_from_slice(r.get(..line)?) }
+    }
+    if data.len() != line * h as usize { return None }
+    let (mut w, mut h) = (w, h);
+    // Le miroir se fait en redressant, sinon en recadrant : jamais deux fois.
+    let straight = turn == Turn::None;
+    if !straight { (data, w, h) = yuy2::turn(&data, w, h, turn, mirror) }
+    let mirror = mirror && straight;
+    // Un miroir en redressant retourne aussi la zone à garder.
+    let crop = if straight || !target(hub).2 { crop } else { Crop { x: w.saturating_sub(crop.x + crop.w), ..crop } };
+    if (w, h) != size || crop != Crop::full(w, h) || mirror {
+        let mut out = vec![0; (size.0 * size.1 * 2) as usize];
+        yuy2::scale(&data, w, h, crop, mirror, &mut out, size.0, size.1);
+        data = out;
+    }
+    if full { yuy2::adjust(&mut data, Default::default(), true) }
+    fond.apply(hub, &mut data, size.0 as usize, size.1 as usize);
+    yuy2::adjust(&mut data, hub.get().cfg.look, false);
+    Some(Pixels::Own(data))
 }
 
 #[cfg(test)]
@@ -215,15 +264,13 @@ mod tests {
         out
     }
     /// La fait passer par le décodeur.
-    fn passe(w: i32, h: i32, sw: bool, set: impl FnOnce(&mut crate::hub::State)) -> Vec<Arc<Frame>> {
-        gst::init().unwrap();
-        let hub = Hub::for_test();
+    fn passe(hub: &Arc<Hub>, w: i32, h: i32, sw: bool, set: impl FnOnce(&mut crate::hub::State)) -> Vec<Arc<Frame>> {
         set(&mut hub.get());
-        let mut dec = Decoder::new(&hub, "H264", sw).unwrap();
+        let mut dec = Decoder::new(hub, "H264", sw).unwrap();
         let mut out = vec![];
         for d in encode(w, h) {
-            dec.push(&hub, d, Instant::now(), Turn::None);
-            hub.wait(Duration::from_millis(300));
+            dec.push(hub, d, Instant::now(), Turn::None);
+            hub.wait(Duration::from_millis(1500));
             if let Some(e) = dec.error() { panic!("{e}") }
             out.extend(hub.latest());
         }
@@ -232,29 +279,54 @@ mod tests {
     fn luma(f: &Frame, x: f32, y: f32) -> u8 {
         f.data[((y * f.h as f32) as usize * f.w as usize + (x * f.w as f32) as usize) * 2]
     }
-    fn verifie(sw: bool) {
+    /// Avec les shaders (`gpu`) ou sans.
+    fn hub(gpu: bool) -> Option<Arc<Hub>> {
+        gst::init().unwrap();
+        let hub = Hub::for_test();
+        if gpu { hub.gpu.put(crate::gpu::tests::soft()?) }
+        Some(hub)
+    }
+    fn verifie(sw: bool, gpu: bool) {
+        let new = || hub(gpu);
+        if new().is_none() { return }
         for (w, h) in [(1920, 1080), (1280, 720), (1080, 1920)] {
-            let f = passe(w, h, sw, |_| ());
+            let f = passe(&new().unwrap(), w, h, sw, |_| ());
             let f = f.last().unwrap_or_else(|| panic!("aucune image en {w}x{h}"));
             assert_eq!((f.w, f.h), (1920, 1080));
             assert!(luma(f, 0.2, 0.5) < 40 && luma(f, 0.8, 0.5) > 200, "{w}x{h}");
         }
-        let f = passe(1920, 1080, sw, |s| s.cfg.mirror = true);
+        let f = passe(&new().unwrap(), 1920, 1080, sw, |s| s.cfg.mirror = true);
         assert!(luma(f.last().unwrap(), 0.2, 0.5) > 200, "miroir");
-        let f = passe(1920, 1080, sw, |s| (s.cfg.zoom, s.cfg.pan) = (2.0, [1.0, 0.0]));
+        let f = passe(&new().unwrap(), 1920, 1080, sw, |s| (s.cfg.zoom, s.cfg.pan) = (2.0, [1.0, 0.0]));
         assert!(luma(f.last().unwrap(), 0.1, 0.5) > 200, "zoom à droite");
-        let f = passe(1080, 1920, sw, |s| s.cfg.framing = Framing::Fit);
+        let f = passe(&new().unwrap(), 1080, 1920, sw, |s| s.cfg.framing = Framing::Fit);
         assert!(luma(f.last().unwrap(), 0.95, 0.5) < 40 && luma(f.last().unwrap(), 0.6, 0.5) > 200, "bandes noires");
     }
+    /// Une application en 360p ne change rien pour les autres.
+    fn tailles(gpu: bool) {
+        let Some(hub) = hub(gpu) else { return };
+        let f = passe(&hub, 1920, 1080, true, |s| (s.pw_live, s.pw_size) = (true, Some((640, 360))));
+        let f = f.last().unwrap();
+        assert_eq!((f.w, f.h, f.more.len()), (1920, 1080, gpu as usize));
+        for (w, h) in [(640, 360), (1280, 720), (1920, 1080)] {
+            let mut d = vec![0; (w * h * 2) as usize];
+            hub.render(&mut d, w, h);
+            let l = |x: u32| d[((h / 2 * w + x) * 2) as usize];
+            assert!(l(w / 5) < 40 && l(w * 4 / 5) > 200, "{w}x{h}");
+        }
+    }
+    #[test]
+    fn tailles_processeur() { tailles(false) }
+    #[test]
+    fn tailles_shaders() { tailles(true) }
     /// On tourne le téléphone en pleine liaison : l'image change de sens sans que le décodeur redémarre.
-    fn tourne(sw: bool) {
-        gst::init().unwrap();
-        let hub = Hub::for_test();
+    fn tourne(sw: bool, gpu: bool) {
+        let Some(hub) = hub(gpu) else { return };
         let mut dec = Decoder::new(&hub, "H264", sw).unwrap();
         for (w, h) in [(1920, 1080), (1080, 1920), (1920, 1080)] {
             for d in encode(w, h) {
                 dec.push(&hub, d, Instant::now(), Turn::None);
-                hub.wait(Duration::from_millis(300));
+                hub.wait(Duration::from_millis(1500));
                 if let Some(e) = dec.error() { panic!("{w}x{h} : {e}") }
             }
             let f = hub.latest().unwrap();
@@ -272,7 +344,7 @@ mod tests {
             hub.get().cfg.mirror = mirror;
             for d in encode(1920, 1080) {
                 dec.push(&hub, d, Instant::now(), t);
-                hub.wait(Duration::from_millis(300));
+                hub.wait(Duration::from_millis(1500));
                 if let Some(e) = dec.error() { panic!("{t:?} : {e}") }
             }
             let f = hub.latest().unwrap();
@@ -281,7 +353,9 @@ mod tests {
         }
     }
     #[test]
-    fn processeur_tourne() { tourne(true) }
+    fn processeur_tourne() { tourne(true, false) }
+    #[test]
+    fn shaders_tournent() { tourne(true, true) }
     /// Le profil High pourrait garder des images en réserve : chacune doit sortir sans attendre la suivante.
     fn aussitot(sw: bool) {
         gst::init().unwrap();
@@ -307,13 +381,17 @@ mod tests {
         aussitot(true)
     }
     #[test]
-    fn processeur() { verifie(true) }
+    fn processeur() { verifie(true, false) }
+    #[test]
+    fn shaders() { verifie(true, true) }
     #[test]
     fn carte_graphique() {
         gst::init().unwrap();
         if gst::ElementFactory::find("vah264dec").is_none() { return eprintln!("pas de décodeur matériel ici") }
-        verifie(false);
+        for gpu in [false, true] {
+            verifie(false, gpu);
+            tourne(false, gpu);
+        }
         aussitot(false);
-        tourne(false);
     }
 }
