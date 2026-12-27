@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e1416">
+<link rel="icon" href="/icon.png">
+<title>Mirette</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{min-height:100%;background:#0e1416;color:#eaf0ef;font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{display:flex;flex-direction:column;justify-content:flex-end;gap:16px;min-height:100vh;min-height:100dvh;max-width:560px;margin:auto;
+  padding:calc(24px + env(safe-area-inset-top,0px)) 24px calc(28px + env(safe-area-inset-bottom,0px))}
+main[hidden]{display:none}
+h1{font-size:30px;line-height:1.12;font-weight:680;letter-spacing:-.02em;text-wrap:balance}
+p{color:#a3b1b1}
+ol{list-style:none;padding:0;margin:6px 0 10px;counter-reset:n;display:grid;gap:14px}
+li{counter-increment:n;display:grid;grid-template-columns:34px 1fr;align-items:baseline}
+li::before{content:counter(n);color:#f5c531;font-weight:680;font-size:20px}
+b{font-weight:650}
+a{display:grid;place-items:center;min-height:58px;border-radius:18px;background:#f5c531;color:#1b1600;font-weight:650;text-decoration:none}
+a:active{filter:brightness(.9)}
+a:focus-visible{outline:3px solid #f5c531;outline-offset:3px}
+</style>
+</head>
+<body>
+<main hidden>
+  <h1>Ton téléphone va afficher un avertissement</h1>
+  <p>C'est normal, et une seule fois : la page vient de ton PC, pas d'internet, et aucun organisme ne peut garantir un PC à la maison.</p>
+  <ol id="gestes"></ol>
+  <a id="suite">Continuer</a>
+</main>
+<noscript>Active JavaScript pour utiliser Mirette.</noscript>
+<script>
+'use strict';
+// Le nom ne change jamais, l'adresse si : on préfère le nom dès que ce téléphone sait le trouver.
+const nom = '{{NOM}}', ici = location.hostname, port = ':' + location.port;
+const page = h => 'https://' + h + port + '/' + location.hash;
+const joint = (base, ms) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return fetch(base + '/ping', { mode: 'no-cors', cache: 'no-store', signal: c.signal }).then(() => true, () => false); };
+
+const u = navigator.userAgent;
+const gestes = /Firefox|FxiOS/.test(u) ? ['Touche <b>Avancé</b>.', 'Puis <b>Accepter le risque et poursuivre</b>.']
+  : /iPhone|iPad|Macintosh/.test(u) && !/CriOS|EdgiOS/.test(u) ? ['Touche <b>Afficher les détails</b>.', 'En bas du texte, touche <b>visiter ce site web</b>, puis confirme.']
+  : ['Touche <b>Paramètres avancés</b>.', 'Puis <b>Continuer vers le site</b>.'];
+document.getElementById('gestes').innerHTML = gestes.map(g => '<li><span>' + g + '</span></li>').join('');
+
+(async () => {
+  // Avertissement déjà accepté : la sonde sécurisée passe, on y va sans rien montrer.
+  const sur = nom ? joint('https://' + nom + port, 2000) : false, connu = nom ? joint('http://' + nom + port, 2000) : false;
+  const but = await connu ? nom : ici;
+  if (await (but === nom ? sur : joint('https://' + ici + port, 2000))) return location.replace(page(but));
+  document.getElementById('suite').href = page(but);
+  document.querySelector('main').hidden = false;
+})();
+</script>
+</body>
+</html>

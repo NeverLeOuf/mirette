@@ -46,6 +46,8 @@ pub struct Scene {
 pub struct Config {
     pub token: String,
     pub port: u16,
+    /// Nom du PC sur le réseau local, sans « .local ». Choisi une fois pour toutes par `mdns`.
+    pub host: String,
     pub height: u32,
     pub fps: u32,
     pub mirror: bool,
@@ -70,7 +72,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), back: Back::None, glow: 0.0, scenes: [None, None, None], mic: false, quiet: false, paired: false, firewall_done: false }
+        Config { token: String::new(), port: 7443, host: String::new(), height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), back: Back::None, glow: 0.0, scenes: [None, None, None], mic: false, quiet: false, paired: false, firewall_done: false }
     }
 }
 impl Config {
@@ -155,8 +157,24 @@ pub enum V4l {
     Ready(String),
 }
 
+/// Où en est le téléphone avant que la liaison soit faite.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub enum Step {
+    /// Il a joint le PC : même réseau, pare-feu ouvert.
+    Found,
+    /// L'avertissement est passé, la page est affichée.
+    Page,
+    /// Il a envoyé son offre, la vidéo s'établit.
+    Link,
+}
+
 pub struct State {
     pub cfg: Config,
+    /// Port réellement ouvert, voisin de celui des réglages si un autre programme l'occupe.
+    pub port: u16,
+    pub step: Option<(Step, Instant)>,
+    /// Le téléphone a joint la page mais la vidéo n'a pas pu passer.
+    pub blocked: bool,
     pub phone: Option<Info>,
     pub lens: Lens,
     pub stats: Stats,
@@ -245,7 +263,7 @@ impl Hub {
     }
     fn with(cfg: Config) -> Arc<Hub> {
         Arc::new(Hub {
-            st: Mutex::new(State { cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
+            st: Mutex::new(State { port: cfg.port, step: None, blocked: false, cfg, phone: None, lens: LENS, stats: Stats::default(), paused: false, seen: None, linked: None, pw_live: false, pw_size: None, apps: vec![], v4l: V4l::Missing, v4l_users: 0, mic_live: false, follow: Default::default(), view: (1.0, [0.0; 2]), cropped: None, pulse: VecDeque::new(), error: String::new() }),
             latest: Mutex::new(None),
             fresh: Condvar::new(),
             phone_tx: Mutex::new(None),
@@ -353,6 +371,14 @@ impl Hub {
 }
 
 impl State {
+    /// Étape du téléphone. Oubliée au bout de deux minutes, s'il est reparti.
+    pub fn step(&self) -> Option<Step> {
+        self.step.filter(|(_, t)| t.elapsed() < Duration::from_secs(120)).map(|s| s.0)
+    }
+    pub fn reach(&mut self, n: Step) {
+        // La page se recharge parfois pendant la connexion : on n'affiche pas de recul immédiat.
+        if self.step.is_none_or(|(s, t)| n >= s || t.elapsed() > Duration::from_secs(3)) { self.step = Some((n, Instant::now())) }
+    }
     /// Retard total estimé, du capteur à l'application, hors capteur lui-même.
     pub fn delay(&self) -> f32 {
         self.stats.pc_ms + self.stats.rtt_ms / 2.0 + self.phone.as_ref().map_or(0.0, |p| p.encode_ms)

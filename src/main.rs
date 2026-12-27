@@ -4,6 +4,7 @@ mod cam_v4l;
 mod follow;
 mod fond;
 mod hub;
+mod mdns;
 mod mic_pw;
 mod net;
 mod pace;
@@ -117,6 +118,7 @@ fn main() {
     str0m::crypto::from_feature_flags().install_process_default();
     let hub = Hub::new();
     web::start(hub.clone()).unwrap_or_else(|e| fail(e));
+    mdns::start(hub.clone());
     cam_pw::start(hub.clone());
     cam_v4l::start(hub.clone());
     mic_pw::start(hub.clone());
