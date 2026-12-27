@@ -175,6 +175,7 @@ fn deliver(hub: &Hub, pending: &Mutex<VecDeque<(u64, Instant, Turn)>>, sample: &
     let full = info.colorimetry().range() == gstreamer_video::VideoColorRange::Range0_255;
     if full { yuy2::adjust(&mut data, Default::default(), true) }
     fond.apply(hub, &mut data, w as usize, h as usize);
+    hub.tease(&data, w as usize, h as usize);
     let look = hub.get().cfg.look;
     yuy2::adjust(&mut data, look, false);
     let pts = buf.pts().map(|p| p.nseconds());

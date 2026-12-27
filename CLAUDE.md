@@ -23,12 +23,17 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - « Sans bruit » (`Voice` dans `src/mic_pw.rs`) : RNNoise par `nnnoiseless`, coupé par défaut.
 - `tract` est compilé en `opt-level = "s"` sauf `tract-linalg` : 6 Mo de moins, même vitesse.
 - Une scène garde objectif, cadre, miroir, suivi, arrière-plan et rendu. Trois scènes, touches 1 à 3.
+- Interface « studio » : l'image d'abord, un grand bouton rond qui est aussi le voyant (jaune en aperçu, rouge en direct, creux en pause), une bague graduée. Mêmes codes sur le téléphone et le PC.
+- Un seul zoom affiché (`State::scale`) : celui de l'objectif multiplié par le recadrage du PC. Les boutons 0,5 / 1 / 2 / 3 règlent l'objectif (`set_optic`), la bague recadre au-delà et recule l'objectif en dessous (`set_scale`).
+- Le viseur du téléphone montre ce que voient les applications : le PC envoie la zone recadrée en millièmes (`crop`), le reste est assombri. Lumière, chaleur et rendu y sont imités en CSS ; le fond ne se voit que sur le PC, un message le dit.
+- Tout se règle aussi depuis le téléphone : `Hub::obey` applique et borne ses demandes. Les six rendus sont définis une fois, dans `LOOKS` (`src/hub.rs`), et envoyés au téléphone ; ses vignettes refont le calcul de `yuy2::adjust` : garder les deux d'accord.
+- Safari ne laisse régler que le zoom, la lampe et le gel des blancs (code de WebKit, pas encore vérifié sur l'iPhone de Charles) : ni netteté, ni exposition. Un réglage n'apparaît que si le téléphone l'annonce (`Info::locks`, `ev`, `focus`, `white`) ; « Lumière » est faite par le PC et marche partout.
 - Le PC envoie l'état voulu complet par le canal de données ; le téléphone l'applique.
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 24 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
-- `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`).
+- `cargo test --release` : 26 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`, et `MIRETTE_DIRECT=Discord` pour imiter une application qui regarde).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 
 ## Versions publiées
@@ -51,6 +56,6 @@ Essai de bout en bout dans le cloud : Chromium doit ouvrir `https://127.0.0.1:74
 1. Mesurer si les 6 s d'ouverture suppriment le retard du premier démarrage (jusqu'à 860 ms avant). Code écrit, effet non mesuré.
 2. Sur l'iPhone de Charles : niveau 5.2, verrou d'écran, 4K. Tout cela n'a été essayé qu'avec Chromium et un Safari imité.
 3. `install.sh` (entrée de menu, icône, `--remove`) et `README.md` avec les limites réelles.
-4. Sur le PC de l'utilisateur seulement : vrai iPhone et Android, Firefox, Discord, v4l2loopback, micro, « Figées » (netteté et lumière), alerte de batterie, suivi avec le recadrage de la carte graphique, choix d'une image d'arrière-plan, bouton du pare-feu, icône de la barre système, 60 i/s, USB.
+4. Sur le PC de l'utilisateur seulement : vrai iPhone et Android, Firefox, Discord, v4l2loopback, micro, « Figer les blancs », alerte de batterie, suivi avec le recadrage de la carte graphique, choix d'une image d'arrière-plan, bouton du pare-feu, icône de la barre système, 60 i/s, USB.
 
 Risque ouvert : iOS pourrait refuser la caméra avec un certificat seulement accepté à la main.

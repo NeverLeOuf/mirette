@@ -167,19 +167,14 @@ fn run(hub: &Arc<Hub>, mut rtc: Rtc, rx: &Receiver<Ev>, socks: &[(SocketAddr, Ud
                     Event::ChannelClose(_) => return Ok(()),
                     Event::ChannelData(d) => {
                         #[derive(serde::Deserialize)]
-                        struct Wish { ask: Ask }
-                        #[derive(serde::Deserialize)]
-                        struct Ask { cam: Option<String>, torch: Option<bool>, paused: Option<bool>, auto: Option<bool> }
+                        struct Wish { ask: crate::hub::Ask }
                         #[derive(serde::Deserialize)]
                         struct Ping { ping: u64 }
                         // Le téléphone vérifie que nous sommes toujours là, surtout après une mise en veille.
                         if let Ok(Ping { ping }) = serde_json::from_slice(&d.data) {
                             if let Some(mut c) = rtc.channel(d.id) { let _ = c.write(false, format!(r#"{{"t":"pong","n":{ping}}}"#).as_bytes()); }
                         } else if let Ok(Wish { ask }) = serde_json::from_slice(&d.data) {
-                            if let Some(c) = ask.cam { hub.set_lens(&c) }
-                            if let Some(t) = ask.torch { hub.update(|s| s.lens.torch = t) }
-                            if let Some(p) = ask.paused { hub.update(|s| s.paused = p) }
-                            if let Some(a) = ask.auto { hub.update(|s| if a { s.cfg.auto = true } else { s.by_hand() }); hub.save() }
+                            hub.obey(ask);
                         } else if let Ok(i) = serde_json::from_slice::<Info>(&d.data) {
                             let name = name.clone();
                             // Une seule alerte par décharge : la fenêtre est souvent cachée pendant un appel.

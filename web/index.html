@@ -12,15 +12,14 @@
 <link rel="icon" href="/icon.png">
 <title>Mirette</title>
 <style>
-:root{--fond:#0e1416;--plan:#1a2326;--leve:#263236;--texte:#eaf0ef;--doux:#a3b1b1;--viseur:#f5c531;--direct:#ff4a3d;
+:root{--fond:#0e1416;--plan:#1a2326;--leve:#263236;--texte:#eaf0ef;--doux:#a3b1b1;--viseur:#f5c531;--direct:#ff4a3d;--encre:#1b1600;--chiffres:ui-rounded,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px);--sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px)}
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
-html,body{height:100%;background:var(--fond);color:var(--texte);overflow:hidden;overscroll-behavior:none;
+html,body{height:100%;touch-action:pan-x pan-y;background:var(--fond);color:var(--texte);overflow:hidden;overscroll-behavior:none;
   font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
 button:focus-visible{outline:3px solid var(--viseur);outline-offset:3px}
 [hidden]{display:none!important}
-video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:var(--fond)}
 /* Écran d'accueil et messages */
 #accueil{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end;gap:14px;background:var(--fond);
   padding:calc(24px + var(--st)) calc(24px + var(--sr)) calc(28px + var(--sb)) calc(24px + var(--sl))}
@@ -32,36 +31,86 @@ h1{font-size:30px;line-height:1.12;font-weight:680;letter-spacing:-.02em;text-wr
 #accueil p{color:var(--doux);max-width:44ch}
 .plein{min-height:58px;padding:0 22px;border-radius:18px;background:var(--viseur);color:#1b1600;font-weight:650;font-size:17px}
 .plein:active{filter:brightness(.9)}
-/* Commandes */
-.voile{position:fixed;left:0;right:0;pointer-events:none}
-#haut{top:0;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;background:linear-gradient(rgba(14,20,22,.7),transparent);
-  padding:calc(14px + var(--st)) calc(16px + var(--sr)) 34px calc(16px + var(--sl));font-size:15px;font-weight:600}
-#etat{display:flex;align-items:center;gap:9px;padding:8px 14px 8px 12px;border-radius:99px;background:rgba(14,20,22,.72)}
+/* Studio : le viseur, puis la console */
+#studio{position:fixed;inset:0;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);gap:10px;touch-action:pan-x;
+  padding:calc(10px + var(--st)) calc(12px + var(--sr)) calc(12px + var(--sb)) calc(12px + var(--sl))}
+#haut{display:flex;align-items:center;gap:8px;min-width:0}
+#etat{display:flex;align-items:center;gap:10px;min-width:0;height:44px;padding:0 16px 0 14px;border-radius:22px;background:var(--plan);margin-right:auto;font-size:15px;font-weight:620}
 #etat i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--doux);transition:background .2s}
-#etat.direct i{background:var(--direct)}#etat.apercu i{background:var(--viseur)}
-#mesure{padding:8px 13px;border-radius:99px;background:rgba(14,20,22,.72);font-variant-numeric:tabular-nums;white-space:nowrap}
+#etat.direct{background:var(--direct);color:#2a0400}#etat.direct i{background:#2a0400}#etat.apercu i{background:var(--viseur)}
+#etat span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#mesure{font:560 14px/1 var(--chiffres);color:var(--doux);font-variant-numeric:tabular-nums;white-space:nowrap}
+#etat.direct #mesure{color:inherit}
 #mesure:empty{display:none}
-/* Liseré rouge : quelqu'un te voit */
-#cadre{position:fixed;inset:0;border:4px solid var(--direct);pointer-events:none;opacity:0;transition:opacity .25s}
-#cadre.direct{opacity:1}
-#bas{bottom:0;display:flex;flex-direction:column;align-items:center;gap:14px;background:linear-gradient(transparent,rgba(14,20,22,.86) 45%);
-  padding:44px calc(12px + var(--sr)) calc(16px + var(--sb)) calc(12px + var(--sl))}
-#bas>*{pointer-events:auto}
-#objectifs{display:flex;gap:4px;max-width:100%;overflow-x:auto;padding:4px;border-radius:99px;background:rgba(14,20,22,.72);scrollbar-width:none}
-#objectifs button{flex:none;min-height:44px;padding:0 13px;border-radius:99px;font-size:15px;font-weight:600;color:var(--doux)}
-#objectifs button[aria-pressed=true]{background:var(--leve);color:var(--viseur)}
-#gestes{display:flex;justify-content:center;gap:4px;width:100%;max-width:440px}
-#gestes button{flex:1;max-width:88px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;font-weight:560;white-space:nowrap}
-#gestes i{display:grid;place-items:center;width:56px;height:56px;border-radius:50%;background:rgba(38,50,54,.88);transition:background .15s,color .15s,transform .1s}
-#gestes button:active i{transform:scale(.93)}
-#gestes button[aria-pressed=true] i{background:var(--viseur);color:#1b1600}
-#gestes svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.conseil{display:flex;align-items:center;gap:13px;max-width:430px;padding:12px 16px;border-radius:18px;background:rgba(14,20,22,.88);font-size:15px;text-align:left;line-height:1.35}
-.conseil svg{flex:none;width:30px;height:30px;fill:none;stroke:var(--viseur);stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-#veille{background:var(--viseur);color:#1b1600;font-weight:600}#veille svg{stroke:#1b1600}
+.rond{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--plan);transition:background .15s,color .15s,transform .1s}
+.rond:active{transform:scale(.92)}
+.rond[aria-pressed=true]{background:var(--viseur);color:var(--encre)}
+svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+/* Le viseur montre ce que voient les applications ; autour, assombri, ce que la caméra voit en plus. */
+#viseur{position:relative;overflow:hidden;border-radius:22px;background:#080c0d;touch-action:none}
+#vue{position:absolute;left:0;top:0;transform-origin:0 0;max-width:none}
+#teinte{position:absolute;inset:0;mix-blend-mode:soft-light;pointer-events:none;opacity:0}
+#cadre{position:absolute;border-radius:16px;box-shadow:0 0 0 200vmax rgba(8,12,13,.66);pointer-events:none;--c:var(--doux)}
+#cadre.apercu{--c:var(--viseur)}#cadre.direct{--c:var(--direct)}
+#cadre.direct::after{content:"";position:absolute;inset:0;border:3px solid var(--direct);border-radius:inherit}
+#coins{position:absolute;inset:0;width:100%;height:100%;overflow:visible;stroke:var(--c);transition:stroke .25s}
+#coins svg{overflow:visible}
+#coins path{fill:none;stroke-width:3.5;stroke-linecap:round}
+#cadre.direct #coins{display:none}
+#tiers{position:absolute;inset:0;opacity:0;transition:opacity .2s;background:
+  linear-gradient(90deg,transparent calc(33.33% - .5px),#fff8 0 calc(33.33% + .5px),transparent 0 calc(66.66% - .5px),#fff8 0 calc(66.66% + .5px),transparent 0),
+  linear-gradient(transparent calc(33.33% - .5px),#fff8 0 calc(33.33% + .5px),transparent 0 calc(66.66% - .5px),#fff8 0 calc(66.66% + .5px),transparent 0)}
+.cadrage #tiers{opacity:1}
+#message{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px;text-align:center;background:#080c0d}
+#message b{font-size:22px;font-weight:660;letter-spacing:-.01em}#message span{color:var(--doux);font-size:15px;max-width:32ch;text-wrap:balance}
+#dit.fini:empty{display:none}
+#avis{position:absolute;left:10px;right:10px;bottom:10px;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+.conseil{pointer-events:auto;display:flex;align-items:center;gap:13px;max-width:430px;padding:11px 16px;border-radius:18px;background:rgba(14,20,22,.92);font-size:15px;text-align:left;line-height:1.35}
+.conseil svg{flex:none;width:28px;height:28px;fill:none;stroke:var(--viseur);stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+#veille{background:var(--viseur);color:var(--encre);font-weight:600}#veille svg{stroke:var(--encre)}
+#veille:not([hidden])~#sens{display:none}
 #sens rect{transform-origin:12px 12px;animation:couche 3.2s ease-in-out infinite}
 @keyframes couche{0%,20%{transform:none}50%,85%{transform:rotate(-90deg)}100%{transform:none}}
 @media (orientation:landscape){#sens{display:none}}
+#dit{position:absolute;bottom:calc(100% + 8px);padding:9px 16px;border-radius:99px;background:rgba(14,20,22,.92);font-size:15px;font-weight:600;transition:opacity .3s}
+#dit.fini{opacity:0}
+/* Console : le réglage ouvert, la rangée des réglages, les gestes */
+#console{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+#tiroir{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+#panneau{height:92px;display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
+#panneau.choix{justify-content:center}
+#tete{display:flex;align-items:center;justify-content:center;gap:6px;height:44px}
+#tete button{min-width:44px;height:44px;padding:0 4px;border-radius:22px;font:600 15px/1 var(--chiffres);color:var(--texte);font-variant-numeric:tabular-nums}
+#tete button span{display:grid;place-items:center;min-width:34px;height:34px;padding:0 7px;border-radius:17px;background:var(--plan);transition:background .15s}
+#tete button[aria-pressed=true]{color:var(--viseur)}#tete button[aria-pressed=true] span{background:var(--leve);min-width:44px;height:38px;border-radius:19px}
+#tete #valeur{font:640 23px/1 var(--chiffres);font-variant-numeric:tabular-nums;color:var(--viseur)}
+#tete #valeur.repos{color:var(--texte)}
+#regle{display:block;width:100%;height:48px;touch-action:none;cursor:ew-resize;border-radius:12px;-webkit-mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent);mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent)}
+#regle:focus-visible{outline:none;box-shadow:inset 0 -3px var(--viseur)}
+.rangee{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain;margin:0 -12px;padding:3px 12px}
+.rangee::-webkit-scrollbar{display:none}
+.rangee>:first-child{margin-left:auto}.rangee>:last-child{margin-right:auto}
+#liste button{flex:none;min-height:44px;padding:0 17px;border-radius:22px;background:var(--plan);font-size:15px;font-weight:600}
+#liste button[aria-pressed=true]{background:var(--viseur);color:var(--encre)}
+#liste button.vignette{padding:0;background:none;border-radius:12px;font-size:13px;line-height:22px;color:var(--doux)}
+#liste .vignette canvas{display:block;width:96px;height:54px;border-radius:12px;background:var(--plan)}
+#liste .vignette[aria-pressed=true]{color:var(--viseur);background:none}#liste .vignette[aria-pressed=true] canvas{box-shadow:0 0 0 2.5px var(--viseur)}
+#reglages button{flex:none;min-width:70px;height:52px;padding:0 12px;border-radius:16px;background:var(--plan);font-size:13px;line-height:18px;color:var(--doux);white-space:nowrap;transition:background .15s}
+#reglages b{display:block;font:620 16px/20px var(--chiffres);font-variant-numeric:tabular-nums;color:var(--texte)}
+#reglages .bouge b{color:var(--viseur)}
+#reglages button[aria-expanded=true]{background:var(--leve);color:var(--texte)}
+#gestes{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;justify-items:center;padding:2px 0}
+#gestes .cote{display:grid;justify-items:center;gap:5px;min-width:84px;font-size:13px;font-weight:560}
+#gestes .cote i{display:grid;place-items:center;width:50px;height:50px;border-radius:50%;background:var(--plan);transition:transform .1s}
+#gestes .cote:active i{transform:scale(.92)}
+/* Le grand bouton est le voyant : jaune en aperçu, rouge quand on te voit, creux en pause. */
+#pause{position:relative;display:grid;place-items:center;width:80px;height:80px;border-radius:50%;border:4px solid var(--texte);color:var(--texte)}
+#pause::before{content:"";position:absolute;inset:5px;border-radius:50%;background:var(--leve);transition:background .25s,transform .12s}
+#pause:active::before{transform:scale(.92)}
+#studio.apercu #pause::before{background:var(--viseur)}#studio.direct #pause::before{background:var(--direct)}
+#studio.apercu #pause,#studio.direct #pause{color:var(--encre)}
+#pause svg{position:relative;width:30px;height:30px;fill:currentColor;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
+#pause .lire,#pause[aria-pressed=true] .couper{display:none}#pause[aria-pressed=true] .lire{display:block}
 /* Écran noir : les pixels OLED sont éteints */
 #noir{position:fixed;inset:0;background:#000;display:grid;place-items:center;color:#5d6868;text-align:center;font-size:15px;padding:30px}
 #noir span{transition:opacity 1.2s;max-width:26ch}
@@ -74,28 +123,49 @@ h1{font-size:30px;line-height:1.12;font-weight:680;letter-spacing:-.02em;text-wr
 @media (orientation:landscape) and (max-height:520px){
   #accueil{display:grid;grid-template-columns:1fr 1.2fr;grid-auto-rows:min-content;column-gap:32px;align-content:center}
   #oeil{grid-row:1/9}#oeil svg{width:auto;height:52vh}
-  #bas{left:auto;top:0;width:auto;flex-direction:row-reverse;align-items:center;gap:12px;background:linear-gradient(90deg,transparent,rgba(14,20,22,.8) 60%);padding:12px calc(14px + var(--sr)) 12px 50px}
-  #gestes{flex-direction:column;width:auto;gap:8px}#gestes button{flex:0 1 auto;gap:3px;font-size:12px}#gestes i{width:46px;height:46px}
-  #objectifs{flex-direction:column;border-radius:26px;max-height:100%;overflow-y:auto}
-  #haut{right:auto;background:none}
-  .conseil{position:fixed;left:calc(16px + var(--sl));bottom:calc(14px + var(--sb));max-width:min(46vw,380px)}
+  /* Couché : l'image prend toute la hauteur, les gestes passent sous le pouce droit. */
+  #studio{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 88px;gap:0 10px;padding:calc(8px + var(--st)) calc(8px + var(--sr)) calc(8px + var(--sb)) calc(8px + var(--sl))}
+  #viseur{grid-area:1/1/4/2}
+  #haut{grid-area:1/1/2/2;z-index:1;padding:10px 10px 0;pointer-events:none}#haut>*{pointer-events:auto}
+  #etat:not(.direct),#haut .rond:not([aria-pressed=true]){background:rgba(14,20,22,.78)}
+  #console{display:contents}
+  #tiroir{grid-area:3/1/4/2;z-index:1;margin:0 0 0;padding:26px 10px 8px;min-width:0;border-radius:0 0 22px 22px;background:linear-gradient(transparent,rgba(8,12,13,.82) 60%)}
+  #panneau{height:88px}
+  #gestes{grid-area:1/2/4/3;grid-template:1fr auto 1fr/1fr;padding:4px 0}
+  #gestes .cote{min-width:0}#pause{grid-row:2;width:76px;height:76px}#tourner{grid-row:1}#eteindre{grid-row:3}
+  #avis{bottom:auto;top:64px;align-items:flex-start}#dit{position:static}
 }
+@media (min-width:700px) and (min-height:521px){#tiroir,#gestes{width:100%;max-width:640px;margin:0 auto}}
 </style>
 </head>
 <body>
-<video id="vue" playsinline muted autoplay hidden></video>
-<div id="cadre"></div>
-<div id="haut" class="voile" hidden><div id="etat" role="status"><i></i><span></span></div><div id="mesure"></div></div>
-<div id="bas" class="voile" hidden>
-  <button id="veille" class="conseil" hidden><svg viewBox="0 0 24 24"><path d="M9 11.5V5.2a1.7 1.7 0 0 1 3.4 0V10l5 1.2a2.2 2.2 0 0 1 1.7 2.5l-.7 4.1A3.8 3.8 0 0 1 14.7 21H12a4 4 0 0 1-3.1-1.5L5.3 15a1.6 1.6 0 0 1 2.3-2.2z"/></svg><span></span></button>
-  <p id="sens" class="conseil"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.2"/></svg><span>Couche le téléphone : l'image sera bien plus nette. Si elle ne pivote pas, enlève le verrouillage de la rotation.</span></p>
-  <div id="objectifs" role="group" aria-label="Objectif" hidden></div>
-  <div id="gestes">
-    <button id="tourner"><i><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.3l1.7-1.8M20 20v-4.5h-4.5"/></svg></i>Retourner</button>
-    <button id="lampe" aria-pressed="false" hidden><i><svg viewBox="0 0 24 24"><path d="M13 2 5 13.5h6L10 22l9-12.5h-6.5z"/></svg></i>Lampe</button>
-    <button id="suivre" aria-pressed="false"><i><svg viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 16.5a4.3 4.3 0 0 1 8 0"/><circle cx="12" cy="10" r="2.7"/></svg></i>Suivre</button>
-    <button id="pause" aria-pressed="false"><i><svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg></i>Pause</button>
-    <button id="eteindre"><i><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg></i>Écran noir</button>
+<div id="studio" hidden>
+  <div id="haut">
+    <div id="etat"><i></i><span role="status"></span><div id="mesure"></div></div>
+    <button id="lampe" class="rond" aria-pressed="false" aria-label="Lampe" hidden><svg class="t" viewBox="0 0 24 24"><path d="M13 2 5 13.5h6L10 22l9-12.5h-6.5z"/></svg></button>
+    <button id="suivre" class="rond" aria-pressed="false" aria-label="Suivre mon visage"><svg class="t" viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 16.5a4.3 4.3 0 0 1 8 0"/><circle cx="12" cy="10" r="2.7"/></svg></button>
+  </div>
+  <div id="viseur">
+    <video id="vue" playsinline muted autoplay></video>
+    <div id="teinte"></div>
+    <div id="cadre"><div id="tiers"></div><svg id="coins" aria-hidden="true"><svg><path d="M1 26V17A16 16 0 0 1 17 1h9"/></svg><svg x="100%"><path d="M-1 26V17A16 16 0 0 0-17 1h-9"/></svg><svg y="100%"><path d="M1-26v9A16 16 0 0 0 17-1h9"/></svg><svg x="100%" y="100%"><path d="M-1-26v9A16 16 0 0 1-17-1h-9"/></svg></svg></div>
+    <div id="message" hidden><b></b><span></span></div>
+    <div id="avis">
+      <div id="dit" class="fini" role="status"></div>
+      <button id="veille" class="conseil" hidden><svg viewBox="0 0 24 24"><path d="M9 11.5V5.2a1.7 1.7 0 0 1 3.4 0V10l5 1.2a2.2 2.2 0 0 1 1.7 2.5l-.7 4.1A3.8 3.8 0 0 1 14.7 21H12a4 4 0 0 1-3.1-1.5L5.3 15a1.6 1.6 0 0 1 2.3-2.2z"/></svg><span></span></button>
+      <button id="sens" class="conseil" aria-label="Masquer le conseil : couche le téléphone"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.2"/></svg><span>Couche le téléphone, sans verrou de rotation : image bien plus nette.</span></button>
+    </div>
+  </div>
+  <div id="console">
+    <div id="tiroir">
+      <div id="panneau" hidden><div id="tete"></div><canvas id="regle" role="slider" tabindex="0"></canvas><div id="liste" class="rangee" role="group" hidden></div></div>
+      <div id="reglages" class="rangee"></div>
+    </div>
+    <div id="gestes">
+      <button id="eteindre" class="cote"><i><svg class="t" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg></i>Écran noir</button>
+      <button id="pause" aria-pressed="false" aria-label="Pause"><svg class="couper" viewBox="0 0 24 24"><path d="M7.5 5v14M16.5 5v14" stroke-width="4.4" stroke-linecap="round"/></svg><svg class="lire" viewBox="0 0 24 24"><path d="M8 5.2v13.6L19 12z"/></svg></button>
+      <button id="tourner" class="cote"><i><svg class="t" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.3l1.7-1.8M20 20v-4.5h-4.5"/></svg></i>Retourner</button>
+    </div>
   </div>
 </div>
 <main id="accueil">
@@ -131,11 +201,11 @@ const name = () => {
 function screen(title, text, button) {
   $('titre').textContent = title; $('texte').textContent = text;
   $('ouvrir').textContent = button || ''; $('ouvrir').hidden = !button;
-  $('accueil').hidden = false; $('vue').hidden = $('haut').hidden = $('bas').hidden = true; $('cadre').className = ''; bright();
+  $('accueil').hidden = false; $('studio').hidden = true; bright();
 }
 function state(text, live) {
-  $('etat').lastElementChild.textContent = text;
-  $('etat').className = $('cadre').className = $('noir').lastElementChild.className = live || '';
+  if ($('etat').children[1].textContent !== text) $('etat').children[1].textContent = text;
+  $('etat').className = $('studio').className = $('cadre').className = $('noir').lastElementChild.className = live || '';
 }
 
 /* Figer netteté, lumière et couleurs : chaque navigateur n'offre qu'une partie de ces réglages. */
@@ -154,8 +224,9 @@ async function freeze(on) {
 
 function say() {
   if (!chan || chan.readyState !== 'open') return;
-  const c = track?.getCapabilities?.() || {}, r = x => x && x.max > x.min ? [x.min, x.max, x.step || 0.1] : null;
-  chan.send(JSON.stringify({ cams, cam: open, torch: !!c.torch, lock: LOCKS.some(([k]) => hold(c, k)), mic_error: micErr, zoom: r(c.zoom), ev: r(c.exposureCompensation),
+  const c = caps(), r = x => x && x.max > x.min ? [x.min, x.max, x.step || 0.1] : null;
+  chan.send(JSON.stringify({ cams, cam: open, torch: !!c.torch, locks: ['focus', 'light', 'white'].filter((_, i) => hold(c, LOCKS[i][0])), mic_error: micErr, zoom: r(c.zoom), ev: r(c.exposureCompensation),
+    focus: c.focusMode?.includes('manual') ? r(c.focusDistance) : null, white: c.whiteBalanceMode?.includes('manual') ? r(c.colorTemperature) : null,
     battery: battery?.level ?? null, charging: !!battery?.charging, encode_ms: encodeMs, hidden: document.hidden, doze: !held(), limit, error: lastErr }));
 }
 
@@ -165,8 +236,8 @@ function short(label, i, front, known, n) {
   if (front) return n > 1 ? 'Avant ' + n : 'Avant';
   if (/ultra/i.test(label)) return 'Ultra large';
   if (/t[ée]l[ée]/i.test(label)) return 'Télé';
-  if (/triple/i.test(label)) return 'Auto';
-  if (/double|dual/i.test(label)) return 'Auto 2';
+  if (/triple/i.test(label)) return 'Triple';
+  if (/double|dual/i.test(label)) return /wide|grand/i.test(label) ? 'Double large' : 'Double';
   if (known) return /\d|facing/i.test(label) && n > 1 ? 'Arrière ' + n : 'Arrière';
   return label.replace(/^./, c => c.toUpperCase());
 }
@@ -196,6 +267,7 @@ async function camera() {
   });
   if (!cams.some(c => c.id === open)) open = cams[0]?.id || open;
   $('vue').srcObject = $('noir').hidden ? stream : null;
+  $('vue').play().catch(() => {});
 }
 
 let applied = {}, busy = false, again = false;
@@ -222,7 +294,13 @@ async function apply() {
         if (c.exposureCompensation && applied.ev !== want.ev && (want.ev || applied.ev)) { a.exposureCompensation = applied.ev = want.ev; a.exposureMode = 'continuous'; }
         if (c.torch && !!applied.torch !== want.torch) a.torch = applied.torch = want.torch;
         for (const [k, v] of Object.entries(a)) if (k !== 'exposureMode') await track.applyConstraints({ advanced: [{ [k]: v }] }).catch(() => {});
-        if (!!applied.lock !== !!want.lock) await freeze(applied.lock = !!want.lock);
+        if (!!applied.lock !== !!want.lock) { await freeze(applied.lock = !!want.lock); applied.focus = applied.white = null; }
+        for (const [k, i] of [['focus', 0], ['white', 2]]) {
+          const v = want[k] ?? null, [mode, value] = LOCKS[i];
+          if ((applied[k] ?? null) === v || !c[mode]?.includes('manual') || !c[value]) continue;
+          applied[k] = v;
+          await track.applyConstraints({ advanced: [v == null ? { [mode]: want.lock ? 'manual' : 'continuous' } : { [mode]: 'manual', [value]: v }] }).catch(() => {});
+        }
         $('lampe').hidden = !c.torch;
         $('lampe').setAttribute('aria-pressed', !!want.torch);
       }
@@ -268,27 +346,19 @@ async function rate() {
   await sender.setParameters(p).catch(() => {});
 }
 
-function lenses() {
-  const box = $('objectifs'), sig = JSON.stringify([cams, open]);
-  box.hidden = cams.length < 2;
-  if (box.sig === sig) return;
-  box.sig = sig;
-  box.replaceChildren(...cams.map(c => {
-    const b = document.createElement('button');
-    b.textContent = c.label; b.setAttribute('aria-pressed', c.id === open);
-    b.onclick = () => { if (c.id !== open) ask({ cam: c.id }); };
-    return b;
-  }));
-}
-
 function show() {
   if (!started) return;
   const up = chan?.readyState === 'open';
-  if (up) { $('accueil').hidden = true; $('vue').hidden = $('haut').hidden = $('bas').hidden = false; }
-  $('pause').setAttribute('aria-pressed', !!want.paused); $('suivre').setAttribute('aria-pressed', !!want.auto);
+  if (up) { $('accueil').hidden = true; $('studio').hidden = false; }
+  $('pause').setAttribute('aria-pressed', !!want.paused); $('pause').setAttribute('aria-label', want.paused ? 'Reprendre' : 'Pause');
+  $('suivre').setAttribute('aria-pressed', !!want.auto); $('tourner').style.visibility = cams.length > 1 ? '' : 'hidden';
   $('mesure').textContent = up && track ? sent : '';
-  lenses(); vigil();
-  if (!up) state('Connexion…'); else if (lastErr) state(lastErr); else if (micTrack) state(want.used ? 'En direct avec le micro' : 'Micro écouté', 'direct'); else if (want.paused) state('En pause'); else if (!want.live) state('En veille, personne ne regarde'); else if (want.used) state('En direct', 'direct'); else state('Aperçu sur le PC', 'apercu');
+  vigil();
+  if (!up) state('Connexion…'); else if (lastErr) state('Problème'); else if (micTrack) state(want.used ? 'En direct, micro ouvert' : 'Micro écouté', 'direct'); else if (want.paused) state('En pause'); else if (!want.live) state('En veille'); else if (want.used) state('En direct', 'direct'); else state('Aperçu', 'apercu');
+  // Pas d'image : on dit pourquoi, à sa place.
+  const [a, b] = !up ? ['Connexion…', 'Le PC ne répond plus. La page réessaie toute seule.'] : lastErr ? ["Pas d'image", lastErr] : want.paused ? ['En pause', 'Les applications voient une image fixe.'] : !want.live ? ['En veille', 'Personne ne regarde. La caméra se rouvre dès qu\'une application en a besoin.'] : [];
+  $('message').hidden = !a; $('message').firstElementChild.textContent = a || ''; $('message').lastElementChild.textContent = b || '';
+  studio();
 }
 
 /* Liaison --------------------------------------------------------------- */
@@ -301,7 +371,7 @@ async function connect() {
     chan = me.createDataChannel('mirette');
     chan.onopen = () => { retry = 0; show(); say(); };
     chan.onclose = lost;
-    chan.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'set') { want = m; apply(); mic(); } else if (m.t === 'pong') heard = m.n; else if (m.t === 'bye') lost(); };
+    chan.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'looks') looks = m.looks; else if (m.t === 'set') { want = m; apply(); mic(); } else if (m.t === 'pong') heard = m.n; else if (m.t === 'bye') lost(); };
     me.drop = lost;
     me.onconnectionstatechange = () => {
       if (/failed|closed/.test(me.connectionState)) lost();
@@ -362,17 +432,18 @@ function vigil() {
   $('veille').lastElementChild.textContent = navigator.wakeLock ? "Touche ici pour garder l'écran allumé" : "L'écran va s'éteindre et couper la caméra. Règle « Verrouillage automatique » sur « Jamais » dans les réglages du téléphone.";
 }
 $('veille').onclick = awake;
+$('sens').onclick = () => { $('sens').hidden = true; frame(); };
 for (const e of ['click', 'touchend']) document.addEventListener(e, () => { if (started) awake(); }, true);
 let night, idle;
-function dark() { if ($('haut').hidden) return; $('noir').hidden = false; $('noir').className = ''; $('vue').srcObject = null; clearTimeout(night); night = setTimeout(() => $('noir').className = 'nuit', 3500); drift(); }
+function dark() { if ($('studio').hidden) return; $('noir').hidden = false; $('noir').className = ''; $('vue').srcObject = null; clearTimeout(night); night = setTimeout(() => $('noir').className = 'nuit', 3500); drift(); }
 function drift() { const s = $('noir').lastElementChild.style; s.left = 15 + Math.random() * 70 + '%'; s.top = 15 + Math.random() * 70 + '%'; }
 setInterval(() => { if (!$('noir').hidden) drift(); }, 20000);
-function bright() { $('noir').hidden = true; if (stream) $('vue').srcObject = stream; clearTimeout(idle); idle = setTimeout(() => { if (held()) dark(); }, 90000); }
+function bright() { $('noir').hidden = true; if (stream && $('vue').srcObject !== stream) { $('vue').srcObject = stream; $('vue').play().catch(() => {}); } clearTimeout(idle); idle = setTimeout(() => { if (held()) dark(); }, 90000); }
 $('eteindre').onclick = e => { e.stopPropagation(); clearTimeout(idle); dark(); };
 $('noir').onclick = e => { e.stopPropagation(); bright(); };
 document.addEventListener('pointerdown', () => { if ($('noir').hidden) bright(); });
-$('lampe').onclick = () => ask({ torch: !want.torch });
-$('suivre').onclick = () => ask({ auto: !want.auto });
+$('lampe').onclick = () => { tell(want.torch ? 'Lampe éteinte' : 'Lampe allumée'); ask({ torch: !want.torch }); };
+$('suivre').onclick = () => { tell(want.auto ? 'Suivi arrêté' : 'Le cadre suit ton visage'); ask({ auto: !want.auto }); };
 $('pause').onclick = () => ask({ paused: !want.paused });
 $('tourner').onclick = () => {
   if (cams.length < 2) return;
@@ -381,6 +452,221 @@ $('tourner').onclick = () => {
 };
 /* Le PC garde le dernier mot : on lui demande, il renvoie l'état complet. */
 const ask = o => { if (chan?.readyState === 'open') chan.send(JSON.stringify({ ask: o })); };
+
+/* Studio ---------------------------------------------------------------- */
+/* Un réglage est soit une bague graduée, soit une liste. N'apparaissent que ceux qui agissent sur ce téléphone. */
+let looks = [], openKey = innerWidth > innerHeight ? '' : 'zoom', local = {}, said;
+const comma = (v, n = 1) => v.toFixed(n).replace('.', ','), signed = v => { const n = Math.round(v * 100); return (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n); };
+/* Caméra fermée, on garde ce qu'elle savait faire : la console ne change pas de forme à chaque pause. */
+let known = {};
+const caps = () => { const c = track?.getCapabilities?.(); return c ? known = c : known; };
+const range = x => x && x.max > x.min ? [x.min, x.max] : null;
+const tone = k => ({ bounds: () => [-1, 1], step: 0.02, big: 10, px: 7, stops: [0], rest: 0, get: () => want.look?.[k] ?? 0, put: v => ({ look: { ...want.look, [k]: v } }), text: signed });
+const KNOBS = {
+  zoom: { name: 'Zoom', log: true, bounds: () => want.range || [1, 5], step: 0.1, big: 10, px: 170, rest: 1, get: () => want.scale || 1, put: v => ({ scale: v }), text: v => comma(v) + '×',
+    get stops() { return optics(); } },
+  light: { name: 'Lumière', ...tone('light') },
+  warm: { name: 'Chaleur', ...tone('warm') },
+  look: { name: 'Rendu', list: () => looks.map(([n, l]) => [n, same(l), () => ask({ look: l }), l]) },
+  back: { name: 'Fond', list: () => [['Réel', 'None'], ['Doux', 'Soft'], ['Flou', 'Strong'], ...(want.picture ? [['Image', 'Picture']] : [])].map(([n, b]) => [n, want.back === b, () => { if (b !== 'None') tell('Fond appliqué sur le PC'); ask({ back: b }); }]) },
+  cam: { name: 'Objectif', when: () => cams.length > 1, list: () => cams.map(c => [c.label, c.id === open, () => { if (c.id !== open) ask({ cam: c.id }); }]) },
+  scene: { name: 'Scènes', when: () => want.scenes?.some(Boolean), list: () => want.scenes.flatMap((on, i) => on ? [['Scène ' + (i + 1), want.scene === i, () => ask({ scene: i })]] : []) },
+  ev: { name: 'Exposition', when: () => range(caps().exposureCompensation), bounds: () => range(caps().exposureCompensation) || [-2, 2], step: 0.1, big: 10, px: 9, stops: [0], rest: 0, get: () => want.ev, put: v => ({ ev: v }), text: v => (v > 0 ? '+' : v < 0 ? '−' : '') + comma(Math.abs(v)) },
+  focus: { name: 'Netteté', when: () => caps().focusMode?.includes('manual') && range(caps().focusDistance), log: true, bounds: () => { const [a, b] = range(caps().focusDistance) || [0.1, 5]; return [Math.max(a, 0.05), Math.min(b, 10)]; }, step: 0.05, big: 20, px: 90, stops: [], rest: null, get: () => want.focus ?? null, put: v => ({ focus: v ?? 0 }), text: v => v == null ? 'Auto' : comma(v, 2) + ' m' },
+  white: { name: 'Blancs', when: () => caps().whiteBalanceMode?.includes('manual') && range(caps().colorTemperature), bounds: () => range(caps().colorTemperature) || [2500, 8000], step: 100, big: 10, px: 8, stops: [], rest: null, get: () => want.white ?? null, put: v => ({ white: v ?? 0 }), text: v => v == null ? 'Auto' : Math.round(v / 100) * 100 + ' K' },
+  // Safari ne laisse régler ni la netteté ni l'exposition : il sait seulement figer les blancs.
+  lock: { get name() { return frozen().join() === 'blancs' ? 'Blancs' : 'Verrou'; }, when: () => frozen().length, list: () => [['Automatique', !want.lock, () => ask({ lock: false })], [frozen().join(', ').replace(/, ([^,]*)$/, ' et $1').replace(/^./, c => c.toUpperCase()) + ' figés', !!want.lock, () => ask({ lock: true })]] },
+};
+const frozen = () => { const c = caps(); return ['netteté', 'lumière', 'blancs'].filter((_, i) => hold(c, LOCKS[i][0])); };
+const same = l => ['light', 'contrast', 'sat', 'warm'].every(k => l[k] === (want.look?.[k] ?? 0));
+/* Grossissements francs de l'objectif, comme dans l'appareil photo. */
+function optics() { const z = range(caps().zoom); return !z || z[0] > 1 || z[1] <= 1 ? [1] : [...(z[0] < 0.95 ? [z[0]] : []), 1, 2, 3].filter(v => v <= z[1]); }
+function tell(text) { $('dit').textContent = text; $('dit').className = ''; clearTimeout(said); said = setTimeout(() => $('dit').className = 'fini', 1600); }
+
+/* Pendant un geste, on montre la valeur du doigt sans attendre le retour du PC. */
+const val = k => local[k] && local[k].until > Date.now() ? local[k].v : KNOBS[k].get();
+let queued = null;
+function send(o) { if (queued) return void Object.assign(queued, o); queued = { ...o }; setTimeout(() => { ask(queued); queued = null; }, 25); }
+function turn(k, v) {
+  const n = KNOBS[k];
+  if (v != null) { const [lo, hi] = n.bounds(); v = Math.min(hi, Math.max(lo, v)); }
+  local[k] = { v, until: Date.now() + 500 };
+  // Les réglages de rendu partent ensemble : l'état local doit déjà contenir le dernier.
+  const o = n.put(v); if (o.look) want.look = o.look;
+  send(o); cells(); panel();
+}
+
+function cells() {
+  const box = $('reglages'), keys = Object.keys(KNOBS).filter(k => !KNOBS[k].when || KNOBS[k].when());
+  if (openKey && !keys.includes(openKey)) openKey = 'zoom';
+  if (box.sig !== keys.join()) {
+    box.sig = keys.join();
+    box.replaceChildren(...keys.map(k => {
+      const b = document.createElement('button');
+      b.dataset.k = k; b.append(document.createElement('b'), KNOBS[k].name);
+      b.onclick = () => { openKey = openKey === k && innerWidth > innerHeight ? '' : k; studio(); b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); };
+      return b;
+    }));
+  }
+  for (const b of box.children) {
+    const n = KNOBS[b.dataset.k], cur = n.list ? n.list().find(x => x[1]) : null;
+    const v = n.list ? (b.dataset.k === 'lock' ? (want.lock ? 'Figé' : 'Auto') : cur ? cur[0] : b.dataset.k === 'look' ? 'À toi' : 'Aucune') : n.text(val(b.dataset.k));
+    if (b.firstChild.textContent !== v) b.firstChild.textContent = v;
+    b.className = (n.list ? /look|back|lock/.test(b.dataset.k) && cur !== n.list()[0] && !n.list()[0]?.[1] : val(b.dataset.k) !== n.rest) ? 'bouge' : '';
+    b.setAttribute('aria-expanded', b.dataset.k === openKey);
+  }
+}
+
+function panel() {
+  const n = KNOBS[openKey];
+  $('panneau').hidden = !n;
+  if (!n) return;
+  $('panneau').className = n.list ? 'choix' : '';
+  $('tete').hidden = $('regle').hidden = !!n.list; $('liste').hidden = !n.list;
+  if (n.list) {
+    const items = n.list(), box = $('liste'), sig = openKey + items.map(i => i[0]).join();
+    if (box.sig !== sig) {
+      box.sig = sig;
+      box.replaceChildren(...items.map(i => {
+        const b = document.createElement('button');
+        if (i[3]) { const c = document.createElement('canvas'); [c.width, c.height] = [96, 54]; b.className = 'vignette'; b.append(c); }
+        b.append(i[0]);
+        return b;
+      }));
+      box.scrollLeft = 0;
+      thumbs();
+    }
+    items.forEach((i, x) => { box.children[x].onclick = i[2]; box.children[x].setAttribute('aria-pressed', i[1]); });
+    return;
+  }
+  const v = val(openKey), head = $('tete'), marks = openKey === 'zoom' ? optics() : [], sig = openKey + marks;
+  if (head.sig !== sig) {
+    head.sig = sig;
+    head.replaceChildren(...(marks.length > 1 ? marks.map(m => {
+      const b = document.createElement('button'); b.append(document.createElement('span')); b.m = m;
+      b.onclick = () => { local.zoom = { v: m, until: Date.now() + 500 }; ask({ optic: m }); studio(); };
+      return b;
+    }) : [Object.assign(document.createElement('button'), { id: 'valeur', title: 'Remettre au départ', onclick: () => turn(openKey, KNOBS[openKey].rest) })]));
+  }
+  if (marks.length > 1) {
+    const now = marks.filter(m => m <= v + 0.005).pop() ?? marks[0];
+    for (const b of head.children) { const on = b.m === now; b.firstChild.textContent = on ? comma(v) + '×' : comma(b.m).replace(/,0$/, ''); b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', 'Zoom ' + comma(b.m)); }
+  } else { head.firstChild.textContent = n.text(v); head.firstChild.className = v === n.rest ? 'repos' : ''; }
+  ruler(n, v);
+}
+
+/* La bague : des graduations qui glissent sous un repère fixe. */
+function ruler(n, v) {
+  const c = $('regle'), d = Math.min(devicePixelRatio || 1, 3), w = c.clientWidth, h = c.clientHeight;
+  if (!w) return;
+  if (c.width !== Math.round(w * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+  const g = c.getContext('2d'), [lo, hi] = n.bounds(), at = v ?? (lo > 0 ? Math.sqrt(lo * hi) : 0);
+  g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h); g.lineCap = 'round';
+  const x = u => w / 2 + (n.log ? Math.log2(u / at) * n.px : (u - at) / n.step * n.px);
+  // En échelle logarithmique les crans se resserrent : on en saute quand ils se touchent.
+  let last = -99;
+  for (let i = Math.ceil(lo / n.step - 1e-6); i <= hi / n.step + 1e-6; i++) {
+    const u = i * n.step, p = x(u), big = i % n.big === 0;
+    if (p < 0 || p > w || (!big && p - last < 5)) continue;
+    last = p;
+    const stop = n.stops.some(s => Math.abs(s - u) < n.step / 2);
+    g.strokeStyle = stop ? '#eaf0ef' : big ? '#a3b1b1' : '#4c5b60'; g.lineWidth = big || stop ? 2 : 1.5;
+    g.beginPath(); g.moveTo(p, h - 6); g.lineTo(p, h - (big || stop ? 24 : i % 5 === 0 ? 18 : 14)); g.stroke();
+  }
+  g.strokeStyle = '#f5c531'; g.lineWidth = 3.5; g.globalAlpha = v == null ? .45 : 1;
+  g.beginPath(); g.moveTo(w / 2, h - 4); g.lineTo(w / 2, 8); g.stroke(); g.globalAlpha = 1;
+  c.setAttribute('aria-label', n.name); c.setAttribute('aria-valuemin', lo); c.setAttribute('aria-valuemax', hi); c.setAttribute('aria-valuenow', at); c.setAttribute('aria-valuetext', n.text(v));
+}
+{
+  const c = $('regle');
+  let raw = 0, from = null, speed = 0, spin;
+  const move = dx => {
+    const n = KNOBS[openKey], [lo, hi] = n.bounds(), was = val(openKey);
+    raw = Math.min(hi, Math.max(lo, n.log ? raw * 2 ** (-dx / n.px) : raw - dx / n.px * n.step));
+    // Un cran retient le doigt aux valeurs franches.
+    const near = n.stops.find(s => (n.log ? Math.abs(Math.log2(raw / s)) * n.px : Math.abs(raw - s) / n.step * n.px) < 7);
+    const v = near ?? raw;
+    if (near != null && was !== near) navigator.vibrate?.(6);
+    turn(openKey, v);
+  };
+  c.onpointerdown = e => { cancelAnimationFrame(spin); c.setPointerCapture(e.pointerId); from = e.clientX; speed = 0; const [lo, hi] = KNOBS[openKey].bounds(); raw = val(openKey) ?? (lo > 0 ? Math.sqrt(lo * hi) : 0); };
+  c.onpointermove = e => { if (from == null) return; const dx = e.clientX - from; from = e.clientX; speed = speed * .6 + dx * .4; if (dx) move(dx); };
+  c.onpointerup = c.onpointercancel = () => {
+    from = null;
+    const go = () => { speed *= .92; if (Math.abs(speed) < .4) return; move(speed); spin = requestAnimationFrame(go); };
+    if (!matchMedia('(prefers-reduced-motion:reduce)').matches) go();
+  };
+  c.onkeydown = e => { const s = /Right|Up/.test(e.key) ? 1 : /Left|Down/.test(e.key) ? -1 : 0; if (!s) return; e.preventDefault(); const n = KNOBS[openKey], [lo, hi] = n.bounds(); turn(openKey, (val(openKey) ?? (lo + hi) / 2) + s * n.step); };
+}
+
+/* Vignettes : le même calcul que `yuy2::adjust` sur le PC, sur l'image du moment. */
+function thumbs() {
+  if (openKey !== 'look' || $('panneau').hidden || !track || !$('noir').hidden || !$('vue').videoWidth) return;
+  const v = $('vue'), W = 96, H = 54, s = thumbs.c ??= Object.assign(document.createElement('canvas'), { width: W, height: H }), g = s.getContext('2d', { willReadFrequently: true });
+  const [x, y, w, h] = (want.crop || [0, 0, 1000, 1000]).map((n, i) => n / 1000 * (i % 2 ? v.videoHeight : v.videoWidth));
+  g.drawImage(v, x, y, w, h, 0, 0, W, H);
+  const src = g.getImageData(0, 0, W, H);
+  [...$('liste').children].forEach((b, i) => { const c = b.firstChild; if (!looks[i] || !c.getContext) return; const out = new ImageData(new Uint8ClampedArray(src.data), W, H); grade(out.data, looks[i][1]); c.getContext('2d').putImageData(out, 0, 0); });
+}
+function grade(d, l) {
+  const gamma = 2 ** (-l.light * .9), slope = 1 + l.contrast * .6, sat = 1 + l.sat * (l.sat > 0 ? .8 : 1), cb = -14 / 224 * l.warm, cr = 11 / 224 * l.warm;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255, y = .2126 * r + .7152 * g + .0722 * b;
+    const Y = Math.min(1, Math.max(0, (y ** gamma - .5) * slope + .5)), u = (b - y) / 1.8556 * sat + cb, v = (r - y) / 1.5748 * sat + cr;
+    d[i] = (Y + 1.5748 * v) * 255; d[i + 1] = (Y - .1873 * u - .4681 * v) * 255; d[i + 2] = (Y + 1.8556 * u) * 255;
+  }
+}
+setInterval(thumbs, 700);
+
+/* Le viseur : l'image est posée pour que le cadre envoyé remplisse la place, avec ce qui l'entoure en plus sombre. */
+let fit = null;
+function frame() {
+  const v = $('vue'), W = $('viseur').clientWidth, H = $('viseur').clientHeight, w = v.videoWidth, h = v.videoHeight;
+  if (!w || !W) return;
+  const [x, y, cw, ch] = (want.crop || [0, 0, 1000, 1000]).map((n, i) => n / 1000 * (i % 2 ? h : w));
+  const k = Math.min(W / cw, H / ch), fw = cw * k, fh = ch * k, left = (W - fw) / 2, m = want.mirror;
+  // Un conseil affiché ne doit pas recouvrir le cadre s'il reste de la place au-dessus.
+  const low = innerHeight > innerWidth ? $('avis').offsetHeight + 20 : 0, top = Math.max(0, Math.min((H - fh) / 2, H - fh - low));
+  fit = { k: k * w, l: k * h };
+  v.style.width = w + 'px'; v.style.height = h + 'px';
+  v.style.transform = m ? `translate(${left + (cw + x) * k}px,${top - y * k}px) scale(${-k},${k})` : `translate(${left - x * k}px,${top - y * k}px) scale(${k})`;
+  Object.assign($('cadre').style, { left: left + 'px', top: top + 'px', width: fw + 'px', height: fh + 'px' });
+  // Approche du rendu final, calculée par la puce graphique ; rien du tout quand le rendu est neutre.
+  const l = want.look || {}, neutral = !l.light && !l.contrast && !l.sat;
+  v.style.filter = neutral ? '' : `brightness(${2 ** (1 - 2 ** (-l.light * .9))}) contrast(${1 + l.contrast * .6}) saturate(${1 + l.sat * (l.sat > 0 ? .8 : 1)})`;
+  $('teinte').style.background = l.warm > 0 ? '#ff9a2e' : '#2e8bff'; $('teinte').style.opacity = Math.abs(l.warm || 0) * .45;
+}
+$('vue').onresize = $('vue').onloadedmetadata = frame;
+new ResizeObserver(() => { frame(); panel(); }).observe($('viseur'));
+function studio() { if ($('studio').hidden) return; cells(); panel(); frame(); }
+
+/* Dans l'image : un doigt déplace le cadre, deux doigts zooment, deux tapes remettent à zéro. */
+{
+  const s = $('viseur'), f = new Map();
+  let pan, gap, zoom, tap = 0, moved;
+  const spread = () => { const [a, b] = [...f.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const at = i => { const room = 1000 - want.crop[i + 2]; return room > 4 ? want.crop[i] / room * 2 - 1 : 0; };
+  s.onpointerdown = e => { if (e.target.closest('.conseil') || !want.crop) return; s.setPointerCapture(e.pointerId); f.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = f.size > 1; pan = null; if (f.size === 2) { gap = spread(); zoom = val('zoom'); } };
+  s.onpointermove = e => {
+    const p = f.get(e.pointerId); if (!p || !want.crop || !fit) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    if (f.size === 1 && !moved && Math.hypot(dx, dy) < 8) return;
+    p.x = e.clientX; p.y = e.clientY; moved = true;
+    s.classList.add('cadrage');
+    if (f.size === 2) return void turn('zoom', zoom * spread() / gap);
+    if (f.size > 2) return;
+    pan ??= [at(0), at(1)];
+    const go = (i, d, size) => { const room = 1 - want.crop[i + 2] / 1000; if (room > .004) pan[i] = Math.min(1, Math.max(-1, pan[i] - d / size / room * 2)); };
+    go(0, want.mirror ? -dx : dx, fit.k); go(1, dy, fit.l);
+    send({ pan });
+  };
+  s.onpointerup = s.onpointercancel = e => {
+    if (!f.delete(e.pointerId)) return;
+    pan = null; if (f.size) return; s.classList.remove('cadrage');
+    if (moved || e.type !== 'pointerup') return;
+    if (Date.now() - tap < 320) { tap = 0; local.zoom = null; ask({ reset: true }); tell('Cadre remis à zéro'); } else tap = Date.now();
+  };
+}
 
 document.addEventListener('visibilitychange', () => { if (!started) return; if (document.hidden) say(); else {
   // Retour au premier plan : caméra et liaison ont pu mourir pendant la veille, on n'attend pas de s'en apercevoir.

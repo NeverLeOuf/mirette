@@ -39,7 +39,11 @@ pub struct Scene {
     pub back: Back,
     #[serde(default)]
     pub glow: f32,
+    /// Zoom de l'objectif du téléphone.
+    #[serde(default = "one")]
+    pub optic: f32,
 }
+fn one() -> f32 { 1.0 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,9 +78,6 @@ impl Default for Config {
     }
 }
 impl Config {
-    pub fn scene(&self) -> Scene {
-        Scene { cam: self.cam.clone(), framing: self.framing, zoom: self.zoom, pan: self.pan, mirror: self.mirror, auto: self.auto, look: self.look, back: self.back, glow: self.glow }
-    }
     /// Taille envoyée aux applications. Filmer en 4K sert au recadrage : aucune application d'appel n'en veut.
     pub fn size(&self) -> (u32, u32) {
         let h = self.height.min(1080);
@@ -109,13 +110,16 @@ pub struct Info {
     pub cams: Vec<Cam>,
     pub cam: String,
     pub torch: bool,
-    /// Sait figer la netteté, la lumière ou les couleurs.
-    pub lock: bool,
+    /// Ce que le téléphone sait figer : « focus », « light », « white ». Safari n'offre que « white ».
+    pub locks: Vec<String>,
     /// Raison pour laquelle le micro ne s'ouvre pas.
     pub mic_error: String,
     /// min, max, pas
     pub zoom: Option<[f32; 3]>,
     pub ev: Option<[f32; 3]>,
+    /// Distance de netteté et température des blancs, réglables à la main sur certains Android.
+    pub focus: Option<[f32; 3]>,
+    pub white: Option<[f32; 3]>,
     pub battery: Option<f32>,
     pub charging: bool,
     pub encode_ms: f32,
@@ -134,8 +138,42 @@ pub struct Lens {
     pub ev: f32,
     pub torch: bool,
     pub lock: bool,
+    /// Rien tant que le téléphone règle seul.
+    pub focus: Option<f32>,
+    pub white: Option<f32>,
 }
-const LENS: Lens = Lens { zoom: None, ev: 0.0, torch: false, lock: false };
+const LENS: Lens = Lens { zoom: None, ev: 0.0, torch: false, lock: false, focus: None, white: None };
+
+/// Rendus prêts à l'emploi, dans l'ordre affiché sur le PC et sur le téléphone.
+const fn look(light: f32, contrast: f32, sat: f32, warm: f32) -> Look { Look { light, contrast, sat, warm } }
+pub const LOOKS: [(&str, Look); 6] = [
+    ("Naturel", look(0.0, 0.0, 0.0, 0.0)), ("Chaud", look(0.1, 0.05, 0.1, 0.55)), ("Frais", look(0.08, 0.1, 0.0, -0.5)),
+    ("Vif", look(0.05, 0.3, 0.4, 0.0)), ("Film", look(0.12, -0.28, -0.3, 0.3)), ("N & B", look(0.0, 0.2, -1.0, 0.0)),
+];
+
+/// Ce que le téléphone demande de changer. Tout est borné ici : la page n'est pas crue sur parole.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Ask {
+    cam: Option<String>,
+    torch: Option<bool>,
+    paused: Option<bool>,
+    auto: Option<bool>,
+    /// Grossissement total, objectif et recadrage réunis.
+    scale: Option<f32>,
+    /// Grossissement pris entièrement par l'objectif.
+    optic: Option<f32>,
+    pan: Option<[f32; 2]>,
+    reset: Option<bool>,
+    look: Option<Look>,
+    back: Option<Back>,
+    scene: Option<usize>,
+    ev: Option<f32>,
+    lock: Option<bool>,
+    /// Zéro ou moins : le téléphone reprend la main.
+    focus: Option<f32>,
+    white: Option<f32>,
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Stats {
@@ -202,7 +240,10 @@ pub struct Hub {
     pub sound: Mutex<crate::mic_pw::Sound>,
     /// Image d'arrière-plan choisie.
     pub picture: Mutex<Option<Arc<image::RgbImage>>>,
+    /// Vignette YUY2 de l'image avant tout rendu, pour montrer les rendus sur la vraie scène.
+    pub thumb: Mutex<Option<(Instant, Vec<u8>)>>,
 }
+pub const THUMB: (usize, usize) = (176, 98);
 
 pub fn dir() -> PathBuf {
     let d = dirs::config_dir().unwrap_or_default().join("mirette");
@@ -254,6 +295,7 @@ impl Hub {
             sent: Mutex::new(String::new()),
             sound: Default::default(),
             picture: Default::default(),
+            thumb: Default::default(),
         })
     }
     pub fn get(&self) -> MutexGuard<'_, State> {
@@ -282,33 +324,81 @@ impl Hub {
         self.update(|s| {
             // Un objectif d'un autre téléphone est ignoré.
             if n.cam != s.cfg.cam && s.phone.as_ref().is_some_and(|p| p.cams.iter().any(|c| c.id == n.cam)) { s.cfg.cam = n.cam; s.lens = LENS }
+            if s.lens.zoom.unwrap_or(1.0) != n.optic { s.lens.zoom = Some(n.optic) }
             (s.cfg.framing, s.cfg.zoom, s.cfg.pan, s.cfg.mirror, s.cfg.auto, s.cfg.look, s.cfg.back, s.cfg.glow) = (n.framing, n.zoom.clamp(1.0, 5.0), n.pan, n.mirror, n.auto, n.look, n.back, n.glow);
         });
         self.save();
     }
     pub fn keep(&self, i: usize) {
         self.update(|s| {
-            let mut n = s.cfg.scene();
+            let mut n = s.scene();
             if n.cam.is_empty() { if let Some(p) = &s.phone { n.cam = p.cam.clone() } }
             s.cfg.scenes[i] = Some(n);
         });
         self.save();
     }
 
+    /// Applique une demande faite depuis le téléphone.
+    pub fn obey(&self, a: Ask) {
+        if let Some(c) = a.cam { self.set_lens(&c) }
+        if let Some(i) = a.scene.filter(|i| *i < 3) { self.recall(i) }
+        let keep = a.auto.is_some() || a.scale.is_some() || a.optic.is_some() || a.pan.is_some() || a.reset.is_some() || a.look.is_some() || a.back.is_some();
+        let picture = self.picture.lock().unwrap().is_some();
+        self.update(|s| {
+            let ok = |v: &f32| v.is_finite();
+            if let Some(t) = a.torch { s.lens.torch = t }
+            if let Some(p) = a.paused { s.paused = p }
+            if let Some(on) = a.auto { if on { s.cfg.auto = true } else { s.by_hand() } }
+            if a.reset == Some(true) { s.reset() }
+            if let Some(z) = a.optic.filter(ok) { s.set_optic(z) }
+            if let Some(z) = a.scale.filter(ok) { s.set_scale(z) }
+            if let Some(p) = a.pan.filter(|p| p.iter().all(ok)) { s.by_hand(); s.cfg.pan = p.map(|v| v.clamp(-1.0, 1.0)) }
+            if let Some(l) = a.look { let c = |v: f32| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }; s.cfg.look = Look { light: c(l.light), contrast: c(l.contrast), sat: c(l.sat), warm: c(l.warm) } }
+            // Sans image choisie sur le PC, il n'y a rien à mettre derrière.
+            if let Some(b) = a.back.filter(|b| *b != Back::Picture || picture) { s.cfg.back = b }
+            if let Some(v) = a.ev.filter(ok) { s.lens.ev = v }
+            if let Some(l) = a.lock { s.lens.lock = l }
+            if let Some(v) = a.focus.filter(ok) { s.lens.focus = (v > 0.0).then_some(v) }
+            if let Some(v) = a.white.filter(ok) { s.lens.white = (v > 0.0).then_some(v) }
+        });
+        if keep { self.save() }
+    }
+
+    /// Garde de temps en temps une petite copie de l'image sans rendu, si la fenêtre est ouverte.
+    pub fn tease(&self, data: &[u8], w: usize, h: usize) {
+        let (tw, th) = THUMB;
+        let mut t = self.thumb.lock().unwrap();
+        if w < tw || h < th || t.as_ref().is_some_and(|t| t.0.elapsed() < Duration::from_millis(200)) || !self.get().seen.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) { return }
+        let mut out = Vec::with_capacity(tw * th * 2);
+        for y in 0..th {
+            let row = &data[y * h / th * w * 2..][..w * 2];
+            for x in 0..tw / 2 { let a = x * 2 * w / tw / 2 * 4; let b = (x * 2 + 1) * w / tw / 2 * 4; out.extend([row[a], row[a + 1], row[b], row[a + 3]]) }
+        }
+        *t = Some((Instant::now(), out));
+    }
+
     /// Envoie au téléphone l'état complet voulu ; il s'y conforme.
     pub fn sync(&self, force: bool) {
+        let picture = self.picture.lock().unwrap().is_some();
         let msg = {
             let s = self.get();
             let (w, h, fps) = s.cfg.film();
             let live = s.live_wanted();
+            // Zone de son image que voient les applications, en millièmes : il la montre dans son viseur.
+            let part = |v: u32, n: u32| (v as f32 / n.max(1) as f32 * 1000.0).round() as u32;
+            let scenes = [0, 1, 2].map(|i| s.cfg.scenes[i].is_some());
+            let crop = s.cropped.filter(|_| live).map(|(c, (w, h))| [part(c.x, w), part(c.y, h), part(c.w, w), part(c.h, h)]);
             serde_json::json!({"t": "set", "live": live, "used": s.in_use(), "cam": s.cfg.cam, "w": w, "h": h, "fps": fps, "kbps": s.cfg.kbps(), "paused": s.paused, "auto": s.cfg.auto,
-                "zoom": s.lens.zoom, "ev": s.lens.ev, "torch": s.lens.torch, "lock": s.lens.lock,
+                "zoom": s.lens.zoom, "ev": s.lens.ev, "torch": s.lens.torch, "lock": s.lens.lock, "focus": s.lens.focus, "white": s.lens.white,
+                "scale": s.scale(), "range": s.range(), "crop": crop, "mirror": s.cfg.mirror, "look": s.cfg.look, "back": s.cfg.back, "picture": picture,
+                "scenes": scenes, "scene": s.current(),
                 "mic": s.cfg.mic, "listen": s.mic_wanted()})
             .to_string()
         };
         let mut sent = self.sent.lock().unwrap();
         if force || *sent != msg {
             if let Some(tx) = &*self.phone_tx.lock().unwrap() {
+                if force { let _ = tx.send(crate::rtc::Ev::Say(serde_json::json!({"t": "looks", "looks": LOOKS}).to_string())); }
                 let _ = tx.send(crate::rtc::Ev::Say(msg.clone()));
             }
             *sent = msg;
@@ -326,10 +416,13 @@ impl Hub {
         if let Some(tx) = &*self.pw_tx.lock().unwrap() {
             let _ = tx.send(());
         }
+        // Le viseur du téléphone suit le cadre.
+        self.sync(false);
         self.repaint();
     }
     pub fn clear(&self) {
         *self.latest.lock().unwrap() = None;
+        *self.thumb.lock().unwrap() = None;
         self.fresh.notify_all();
         self.repaint();
     }
@@ -353,6 +446,49 @@ impl Hub {
 }
 
 impl State {
+    /// Bornes du zoom de l'objectif. Certains appareils comptent en unités à eux (100 à 500) : on les ignore.
+    pub fn optics(&self) -> Option<[f32; 2]> {
+        self.phone.as_ref()?.zoom.map(|z| [z[0], z[1]]).filter(|z| z[0] <= 1.0 && z[0] > 0.0 && z[1] > 1.0)
+    }
+    fn optic(&self) -> f32 { self.optics().map_or(1.0, |[lo, hi]| self.lens.zoom.unwrap_or(1.0).clamp(lo, hi)) }
+    /// Grossissement que l'on voit : l'objectif, puis le recadrage fait ici.
+    pub fn scale(&self) -> f32 {
+        let z = if self.cfg.auto { self.view.0 } else { self.cfg.zoom };
+        (self.optic() * z * 100.0).round() / 100.0
+    }
+    pub fn range(&self) -> [f32; 2] { [self.optics().map_or(1.0, |z| z[0]), self.optic() * 5.0] }
+    /// Le recadrage d'abord, qui laisse déplacer le cadre ; sous sa limite, c'est l'objectif qui recule.
+    pub fn set_scale(&mut self, z: f32) {
+        self.by_hand();
+        let o = self.optic();
+        match self.optics() {
+            Some([lo, _]) if z < o => { self.lens.zoom = Some(z.max(lo)); self.cfg.zoom = 1.0 }
+            _ => self.cfg.zoom = (z / o).clamp(1.0, 5.0),
+        }
+    }
+    pub fn set_optic(&mut self, z: f32) {
+        let Some([lo, hi]) = self.optics() else { return };
+        self.lens.zoom = Some(z.clamp(lo, hi));
+        if !self.cfg.auto { (self.cfg.zoom, self.cfg.pan) = (1.0, [0.0; 2]) }
+    }
+    pub fn reset(&mut self) {
+        (self.cfg.auto, self.cfg.zoom, self.cfg.pan) = (false, 1.0, [0.0; 2]);
+        if self.lens.zoom.is_some() { self.lens.zoom = Some(1.0) }
+    }
+    pub fn scene(&self) -> Scene {
+        let c = &self.cfg;
+        Scene { cam: c.cam.clone(), framing: c.framing, zoom: c.zoom, pan: c.pan, mirror: c.mirror, auto: c.auto, look: c.look, back: c.back, glow: c.glow, optic: self.optic() }
+    }
+    /// La scène qui correspond à la vue actuelle. Une scène qui suit les visages n'a pas de cadre fixe à comparer.
+    pub fn current(&self) -> Option<usize> {
+        let cam = self.phone.as_ref().map_or("", |p| &p.cam);
+        let now = self.scene();
+        self.cfg.scenes.iter().position(|s| s.as_ref().is_some_and(|s| {
+            let mut n = Scene { cam: s.cam.clone(), ..now.clone() };
+            if s.auto { (n.zoom, n.pan) = (s.zoom, s.pan) }
+            (s.cam == now.cam || s.cam == cam) && *s == n
+        }))
+    }
     /// Retard total estimé, du capteur à l'application, hors capteur lui-même.
     pub fn delay(&self) -> f32 {
         self.stats.pc_ms + self.stats.rtt_ms / 2.0 + self.phone.as_ref().map_or(0.0, |p| p.encode_ms)
@@ -400,4 +536,55 @@ fn idle(w: u32, h: u32) -> Arc<Vec<u8>> {
         crate::yuy2::scale(&src, 1280, 720, crate::yuy2::Crop::full(1280, 720), false, &mut dst, w, h);
         Arc::new(dst)
     }).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn phone(zoom: Option<[f32; 3]>) -> Arc<Hub> {
+        let h = Hub::for_test();
+        h.get().phone = Some(Info { zoom, ..Default::default() });
+        h
+    }
+    #[test]
+    fn un_seul_zoom() {
+        let h = phone(Some([0.5, 10.0, 0.1]));
+        let mut s = h.get();
+        assert_eq!((s.scale(), s.range()), (1.0, [0.5, 5.0]));
+        s.set_scale(0.7);
+        assert_eq!((s.lens.zoom, s.cfg.zoom), (Some(0.7), 1.0), "sous 1×, c'est l'objectif qui recule");
+        s.set_optic(2.0);
+        s.set_scale(3.0);
+        assert_eq!((s.lens.zoom, s.cfg.zoom, s.scale()), (Some(2.0), 1.5, 3.0), "au-delà, on recadre");
+        s.reset();
+        assert_eq!(s.scale(), 1.0);
+        drop(s);
+        for z in [None, Some([100.0, 500.0, 1.0])] {
+            let h = phone(z);
+            let mut s = h.get();
+            s.set_optic(2.0);
+            s.set_scale(0.2);
+            assert_eq!((s.lens.zoom, s.scale()), (None, 1.0), "sans zoom d'objectif, on ne descend pas sous 1×");
+        }
+    }
+    #[test]
+    fn demandes_du_telephone() {
+        // Une demande hors bornes, ou qui n'a pas de sens, ne doit rien casser.
+        let h = phone(None);
+        let a = |t: &str| serde_json::from_str::<Ask>(t).unwrap();
+        { let mut s = h.get(); let v = s.scene(); s.cfg.scenes[1] = Some(v); }
+        assert_eq!(h.get().current(), Some(1));
+        let s = |h: &Hub, x: Ask| { // sans toucher aux réglages enregistrés
+            let (l, p, z) = (x.look, x.pan, x.scale);
+            let mut s = h.get();
+            if let Some(z) = z { s.set_scale(z) }
+            (l, p, s.cfg.zoom)
+        };
+        assert_eq!(s(&h, a(r#"{"scale":900}"#)).2, 5.0);
+        assert_eq!(h.get().current(), None, "le cadre a bougé");
+        assert!(a(r#"{"look":{"warm":1}}"#).look.is_some_and(|l| l.warm == 1.0 && l.light == 0.0));
+        assert!(serde_json::from_str::<Ask>(r#"{"back":"Lune"}"#).is_err());
+        let old = r#"{"cam":"","framing":"Fill","zoom":1.0,"pan":[0,0],"mirror":false,"auto":false,"look":{}}"#;
+        assert_eq!(serde_json::from_str::<Scene>(old).unwrap().optic, 1.0, "scène d'une version précédente");
+    }
 }
