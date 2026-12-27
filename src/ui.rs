@@ -1,19 +1,22 @@
 //! La fenêtre : l'image d'abord, les commandes dessous.
-use crate::{cam_v4l, fond::{self, Back}, hub::{self, Framing, Hub, Info, LOOKS, Look, State, V4l}, net, screen::Screen, yuy2};
+use crate::{cam_v4l, fond::{self, Back}, hub::{self, Framing, Hub, Info, LOOKS, Look, State, V4l}, net, screen::Screen, theme, yuy2};
 use egui::{Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
-const FOND: Color32 = Color32::from_rgb(0x0e, 0x14, 0x16);
-const PLAN: Color32 = Color32::from_rgb(0x1a, 0x23, 0x26);
-const LEVE: Color32 = Color32::from_rgb(0x26, 0x32, 0x36);
-const HAUT: Color32 = Color32::from_rgb(0x34, 0x43, 0x48);
-const TEXTE: Color32 = Color32::from_rgb(0xea, 0xf0, 0xef);
-const DOUX: Color32 = Color32::from_rgb(0xa3, 0xb1, 0xb1);
-const VISEUR: Color32 = Color32::from_rgb(0xf5, 0xc5, 0x31);
-const ENCRE: Color32 = Color32::from_rgb(0x1b, 0x16, 0x00);
-const DIRECT: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
+
+const fn c([r, g, b]: theme::Rgb) -> Color32 { Color32::from_rgb(r, g, b) }
+const FOND: Color32 = c(theme::FOND);
+const PLAN: Color32 = c(theme::PLAN);
+const LEVE: Color32 = c(theme::LEVE);
+const HAUT: Color32 = c(theme::HAUT);
+const TEXTE: Color32 = c(theme::TEXTE);
+const DOUX: Color32 = c(theme::DOUX);
+const VISEUR: Color32 = c(theme::VISEUR);
+const ENCRE: Color32 = c(theme::ENCRE);
+const DIRECT: Color32 = c(theme::DIRECT);
 
 mod ic {
+    pub const TRASH: &str = "\u{e4a6}";
     pub const EYE: &str = "\u{e220}";
     pub const INFO: &str = "\u{e2ce}";
     pub const FLASH: &str = "\u{e246}";
@@ -61,6 +64,8 @@ struct App {
     fw: Option<(&'static str, Vec<String>)>,
     panel: bool,
     tab: Tab,
+    /// Dernière scène choisie ou gardée : c'est elle que l'on renomme ou remplace.
+    scene: Option<usize>,
     /// Un curseur a bougé : à enregistrer quand on le lâche.
     dirty: bool,
     /// Tâche avec mot de passe en cours, et son dernier message.
@@ -76,8 +81,9 @@ struct App {
 
 pub fn run(hub: Arc<Hub>) -> Result<(), String> {
     let icon = egui::IconData { width: 64, height: 64, rgba: include_bytes!("../assets/icone-64.rgba").to_vec() };
+    let (size, max) = { let s = hub.get(); (s.cfg.window, s.cfg.maximized) };
     let opt = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Mirette").with_app_id("mirette").with_icon(icon).with_inner_size([1280.0, 780.0]).with_min_inner_size([800.0, 600.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Mirette").with_app_id("mirette").with_icon(icon).with_inner_size(size).with_maximized(max).with_min_inner_size([800.0, 600.0]),
         run_and_return: true,
         ..Default::default()
     };
@@ -91,8 +97,9 @@ pub fn run(hub: Arc<Hub>) -> Result<(), String> {
         });
         *h.egui.lock().unwrap() = Some(cc.egui_ctx.clone());
         let fw = { let s = h.get(); (!s.cfg.paired && !s.cfg.firewall_done).then_some(s.cfg.port) }.and_then(net::firewall);
+        let (panel, tab) = { let s = h.get(); (s.cfg.panel, TABS.get(s.cfg.tab as usize).map_or(Tab::Image, |t| t.0)) };
         Ok(Box::new(App {
-            hub: h, screen: Screen::default(), qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw, panel: true, tab: Tab::Image, dirty: false, job: Default::default(), photo: Default::default(), copied: None, looks: Default::default(),
+            hub: h, screen: Screen::default(), qr: None, net: (Instant::now(), net::addresses()), ip: 0, fw, panel, tab, scene: None, dirty: false, job: Default::default(), photo: Default::default(), copied: None, looks: Default::default(),
             #[cfg(feature = "essai")]
             born: Instant::now(),
         }))
@@ -150,15 +157,17 @@ fn button(ui: &mut Ui, rect: Rect, label: &str, main: bool) -> bool {
     r.clicked()
 }
 
-/// Case d'une scène : pleine si elle est enregistrée, cerclée si c'est la vue actuelle.
-fn slot(ui: &mut Ui, rect: Rect, n: usize, full: bool, on: bool) -> Response {
+/// Case d'une scène : son nom si elle est enregistrée, cerclée si c'est la vue actuelle.
+fn slot(ui: &mut Ui, rect: Rect, n: usize, name: Option<&str>, on: bool) -> Response {
     let r = ui.interact(rect, ui.scope_id().with(("scene", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let label = if full { format!("Scène {n}") } else { format!("Enregistrer la scène {n}") };
+    let label = name.map_or(format!("Enregistrer la scène {}", n + 1), String::from);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
-    let bg = if full || r.hovered() { LEVE } else { FOND };
-    ui.painter().rect_filled(rect, 12, bg);
+    ui.painter().rect_filled(rect, 12, if name.is_some() || r.hovered() { LEVE } else { FOND });
     if on { ui.painter().rect_stroke(rect, 12, Stroke::new(2.0, VISEUR), StrokeKind::Inside); }
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, if full { n.to_string() } else { "+".into() }, semi(16.0), if full { TEXTE } else { DOUX });
+    let mut job = egui::text::LayoutJob::simple_singleline(name.unwrap_or("+").into(), semi(if name.is_some() { 14.0 } else { 16.0 }), if name.is_some() { TEXTE } else { DOUX });
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, TEXTE);
     focus_ring(ui, &r, rect, 12);
     r
 }
@@ -266,7 +275,8 @@ fn picture(d: &[u8], (w, h): (usize, usize)) -> egui::ColorImage {
 fn follow(hub: &Hub) { hub.update(|s| if s.cfg.auto { s.by_hand() } else { s.cfg.auto = true }); hub.save() }
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { FOND.to_normalized_gamma_f32() }
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) { if let Some(gl) = gl { self.screen.free(gl) } }
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.hub.save(); if let Some(gl) = gl { self.screen.free(gl) } }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let first = self.hub.get().seen.replace(Instant::now()).is_none_or(|t| t.elapsed() > Duration::from_secs(2));
         if first { self.hub.sync(false) }
@@ -277,6 +287,10 @@ impl eframe::App for App {
         let on = self.hub.get().phone.is_some();
         if on { self.live(ui, area.shrink(18.0)) } else { self.pair(ui, area.shrink(18.0)) }
         self.keys(ui, on);
+        // Retenu en mémoire seulement ; l'enregistrement se fait à la fermeture.
+        let (rect, max) = ui.input(|i| (i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)));
+        let size = rect.map_or(area.size(), |r| r.size());
+        { let mut s = self.hub.get(); s.cfg.maximized = max; if !max && size.x >= 400.0 { s.cfg.window = size.into() } s.cfg.panel = self.panel; s.cfg.tab = TABS.iter().position(|t| t.0 == self.tab).unwrap_or(0) as u8 }
         #[cfg(feature = "essai")]
         self.capture(ui.ctx());
     }
@@ -313,7 +327,7 @@ impl App {
         if hit(Key::Num0) { hub.update(State::reset); hub.save() }
         if hit(Key::B) { hub.update(|s| s.cfg.back = if s.cfg.back == Back::None { Back::Strong } else { Back::None }); hub.save() }
         if hit(Key::S) { follow(&hub) }
-        for (i, k) in [Key::Num1, Key::Num2, Key::Num3].into_iter().enumerate() { if hit(k) { hub.recall(i) } }
+        for (i, k) in [Key::Num1, Key::Num2, Key::Num3].into_iter().enumerate() { if hit(k) { hub.recall(i); self.scene = Some(i) } }
         let z = ui.input(|i| (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) as i32 - i.key_pressed(Key::Minus) as i32);
         if z != 0 { hub.update(|s| { let v = s.scale() * 1.12f32.powi(z); s.set_scale(v) }); hub.save() }
         let d = [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)].iter().filter(|k| hit(k.0)).fold([0.0; 2], |a, k| [a[0] + k.1, a[1] + k.2]);
@@ -508,9 +522,10 @@ impl App {
         // Panneau fermé, les scènes enregistrées restent sous la main, dans l'image.
         let mut sx = v.left() + 14.0;
         for i in (0..3).filter(|i| !self.panel && cfg.scenes[*i].is_some()) {
-            let r = Rect::from_min_size(pos2(sx, v.bottom() - 52.0), vec2(38.0, 38.0));
-            if slot(ui, r, i + 1, true, now == Some(i)).on_hover_text(format!("Scène {}", i + 1)).clicked() { hub.recall(i) }
-            sx += 44.0;
+            let name = cfg.scenes[i].as_ref().unwrap().title(i);
+            let w = (p.layout_no_wrap(name.clone(), semi(14.0), TEXTE).size().x + 28.0).clamp(44.0, 130.0);
+            if slot(ui, Rect::from_min_size(pos2(sx, v.bottom() - 52.0), vec2(w, 38.0)), i, Some(&name), now == Some(i)).clicked() { hub.recall(i); self.scene = Some(i) }
+            sx += w + 6.0;
         }
         // Où se trouve le cadre dans ce que filme le téléphone.
         let mut free = v.right() - 14.0;
@@ -700,9 +715,30 @@ impl App {
         let sw = (r.width() - 16.0) / 3.0;
         for (i, s) in cfg.scenes.iter().enumerate() {
             let q = Rect::from_min_size(r.min + vec2((sw + 8.0) * i as f32, 0.0), vec2(sw, 42.0));
-            let resp = slot(ui, q, i + 1, s.is_some(), now == Some(i)).on_hover_text(if s.is_some() { "Clic droit pour la remplacer par la vue actuelle" } else { "Garder la vue actuelle : objectif, cadre, fond et rendu" });
-            if resp.clicked() { if s.is_some() { hub.recall(i) } else { hub.keep(i) } }
-            if resp.secondary_clicked() { hub.keep(i) }
+            let name = s.as_ref().map(|s| s.title(i));
+            let resp = slot(ui, q, i, name.as_deref(), now == Some(i)).on_hover_text(name.clone().unwrap_or("Garder la vue actuelle : objectif, cadre, fond et rendu".into()));
+            if resp.clicked() { if s.is_some() { hub.recall(i) } else { hub.keep(i) } self.scene = Some(i) }
+        }
+        // La scène choisie : son nom, et de quoi la refaire quand la vue a changé.
+        if let Some((i, s)) = self.scene.or(now).and_then(|i| Some((i, cfg.scenes[i].as_ref()?))) {
+            ui.add_space(8.0);
+            let r = line(ui, 38.0);
+            let redo = now != Some(i);
+            let field = r.with_max_x(r.right() - if redo { 136.0 } else { 44.0 });
+            ui.painter().rect_filled(field, 10, FOND);
+            let mut name = s.name.clone();
+            let edit = ui.put(field, egui::TextEdit::singleline(&mut name).id_salt(("nom", i)).font(body(14.5)).hint_text(egui::RichText::new(format!("Nom de la scène {}", i + 1)).color(DOUX)).char_limit(24).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8))).align(egui::Align2::LEFT_CENTER));
+            if edit.changed() { hub.update(|s| if let Some(n) = &mut s.cfg.scenes[i] { n.name = name }) }
+            if edit.lost_focus() { hub.save() }
+            focus_ring(ui, &edit, field, 10);
+            if redo && button(ui, Rect::from_min_size(pos2(field.right() + 6.0, r.top()), vec2(86.0, 38.0)), "Refaire", false) { hub.keep(i) }
+            let q = Rect::from_min_max(pos2(r.right() - 38.0, r.top()), r.max);
+            let bin = ui.interact(q, ui.scope_id().with("effacer"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Effacer cette scène");
+            bin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Effacer cette scène"));
+            ui.painter().rect_filled(q, 10, if bin.hovered() { HAUT } else { LEVE });
+            ui.painter().text(q.center(), Align2::CENTER_CENTER, ic::TRASH, icon(19.0), TEXTE);
+            focus_ring(ui, &bin, q, 10);
+            if bin.clicked() { hub.update(|s| s.cfg.scenes[i] = None); hub.save(); self.scene = None }
         }
         title(ui, "Rendu");
         self.gallery(ui, cfg.look);

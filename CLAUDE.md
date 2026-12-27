@@ -22,17 +22,20 @@ Le téléphone devient la caméra du PC. But : l'app que les autres ne sont pas 
 - La mise en forme de l'image tourne derrière une file `leaky` d'une image (`src/video.rs`) : sans elle, un effet trop lent accumulait jusqu'à 465 ms de retard.
 - « Sans bruit » (`Voice` dans `src/mic_pw.rs`) : RNNoise par `nnnoiseless`, coupé par défaut.
 - `tract` est compilé en `opt-level = "s"` sauf `tract-linalg` : 6 Mo de moins, même vitesse.
-- Une scène garde objectif, cadre, miroir, suivi, arrière-plan et rendu. Trois scènes, touches 1 à 3.
+- Une scène a un nom et garde objectif, cadre, miroir, suivi, arrière-plan et rendu. Trois scènes, touches 1 à 3.
 - Interface « studio » : l'image d'abord, un grand bouton rond qui est aussi le voyant (jaune en aperçu, rouge en direct, creux en pause), une bague graduée. Mêmes codes sur le téléphone et le PC.
 - Un seul zoom affiché (`State::scale`) : celui de l'objectif multiplié par le recadrage du PC. Les boutons 0,5 / 1 / 2 / 3 règlent l'objectif (`set_optic`), la bague recadre au-delà et recule l'objectif en dessous (`set_scale`).
 - Le viseur du téléphone montre ce que voient les applications : le PC envoie la zone recadrée en millièmes (`crop`), le reste est assombri. Lumière, chaleur et rendu y sont imités en CSS ; le fond ne se voit que sur le PC, un message le dit.
 - Tout se règle aussi depuis le téléphone : `Hub::obey` applique et borne ses demandes. Les six rendus sont définis une fois, dans `LOOKS` (`src/hub.rs`), et envoyés au téléphone ; ses vignettes refont le calcul de `yuy2::adjust` : garder les deux d'accord.
 - Safari ne laisse régler que le zoom, la lampe et le gel des blancs (code de WebKit, pas encore vérifié sur l'iPhone de Charles) : ni netteté, ni exposition. Un réglage n'apparaît que si le téléphone l'annonce (`Info::locks`, `ev`, `focus`, `white`) ; « Lumière » est faite par le PC et marche partout.
 - Le PC envoie l'état voulu complet par le canal de données ; le téléphone l'applique.
+- Couleurs : écrites une seule fois dans `src/theme.rs`, posées dans la page à la place de `/*jetons*/`. Le téléphone emploie Inter (`assets/inter-page.woff2`, 26 Ko, extrait latin de `InterVariable.ttf` fait avec fontTools) et les dessins Phosphor du PC, copiés en `<symbol>` dans la page.
+- Le cadre est annoncé au téléphone au plus dix fois par seconde (`Hub::publish`) ; pendant un geste, la page le calcule elle-même (`guess`).
+- Taille de fenêtre, panneau et onglet sont gardés dans `Config`, écrits à la fermeture.
 - Style viseur : fond #0e1416, jaune #f5c531 = actif ou aperçu, rouge #ff4a3d = réellement vu par une application. Jamais de rouge pour un simple aperçu.
 
 ## Commandes
-- `cargo test --release` : 26 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
+- `cargo test --release` : 27 tests. `carte_graphique` demande un GPU VA-API ; sans lui, il se termine sans rien vérifier.
 - `cargo build --release`. L'option `--features essai` ajoute les captures d'écran (`MIRETTE_CAPTURE`, et `MIRETTE_DIRECT=Discord` pour imiter une application qui regarde).
 - Paquets système : GStreamer 1.x et ses greffons base, good, bad, ugly ou libav ; PipeWire ; clang.
 

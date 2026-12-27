@@ -7,16 +7,19 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="manifest" href="/manifest.json">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="icon" href="/icon.png">
 <title>Mirette</title>
 <style>
-:root{--fond:#0e1416;--plan:#1a2326;--leve:#263236;--texte:#eaf0ef;--doux:#a3b1b1;--viseur:#f5c531;--direct:#ff4a3d;--encre:#1b1600;--chiffres:ui-rounded,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+@font-face{font-family:Inter;src:url(/inter.woff2) format("woff2");font-weight:400 700;font-display:swap}
+/* Les couleurs viennent de `src/theme.rs`, communes à la fenêtre du PC. */
+:root{/*jetons*/--noir:8 12 13;--police:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px);--sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px)}
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;touch-action:pan-x pan-y;background:var(--fond);color:var(--texte);overflow:hidden;overscroll-behavior:none;
-  font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
+  font:16px/1.45 var(--police);-webkit-user-select:none;user-select:none}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
 button:focus-visible{outline:3px solid var(--viseur);outline-offset:3px}
 [hidden]{display:none!important}
@@ -29,7 +32,7 @@ button:focus-visible{outline:3px solid var(--viseur);outline-offset:3px}
 @keyframes cligne{0%,94%,100%{transform:none}97%{transform:scaleY(.06)}}
 h1{font-size:30px;line-height:1.12;font-weight:680;letter-spacing:-.02em;text-wrap:balance}
 #accueil p{color:var(--doux);max-width:44ch}
-.plein{min-height:58px;padding:0 22px;border-radius:18px;background:var(--viseur);color:#1b1600;font-weight:650;font-size:17px}
+.plein{min-height:58px;padding:0 22px;border-radius:18px;background:var(--viseur);color:var(--encre);font-weight:650;font-size:17px}
 .plein:active{filter:brightness(.9)}
 /* Studio : le viseur, puis la console */
 #studio{position:fixed;inset:0;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);gap:10px;touch-action:pan-x;
@@ -37,20 +40,22 @@ h1{font-size:30px;line-height:1.12;font-weight:680;letter-spacing:-.02em;text-wr
 #haut{display:flex;align-items:center;gap:8px;min-width:0}
 #etat{display:flex;align-items:center;gap:10px;min-width:0;height:44px;padding:0 16px 0 14px;border-radius:22px;background:var(--plan);margin-right:auto;font-size:15px;font-weight:620}
 #etat i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--doux);transition:background .2s}
-#etat.direct{background:var(--direct);color:#2a0400}#etat.direct i{background:#2a0400}#etat.apercu i{background:var(--viseur)}
+#etat.direct{background:var(--direct);color:var(--encre)}#etat.direct i{background:var(--encre)}#etat.apercu i{background:var(--viseur)}
 #etat span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#mesure{font:560 14px/1 var(--chiffres);color:var(--doux);font-variant-numeric:tabular-nums;white-space:nowrap}
+#mesure{font:560 14px/1 var(--police);color:var(--doux);font-variant-numeric:tabular-nums;white-space:nowrap}
 #etat.direct #mesure{color:inherit}
 #mesure:empty{display:none}
 .rond{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--plan);transition:background .15s,color .15s,transform .1s}
 .rond:active{transform:scale(.92)}
 .rond[aria-pressed=true]{background:var(--viseur);color:var(--encre)}
-svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+svg.t{width:25px;height:25px;fill:currentColor}
 /* Le viseur montre ce que voient les applications ; autour, assombri, ce que la caméra voit en plus. */
-#viseur{position:relative;overflow:hidden;border-radius:22px;background:#080c0d;touch-action:none}
+#viseur{position:relative;overflow:hidden;border-radius:22px;background:rgb(var(--noir));touch-action:none}
 #vue{position:absolute;left:0;top:0;transform-origin:0 0;max-width:none}
+/* En suivi, dix positions par seconde : l'œil ne doit pas les compter. */
+.suit #vue,.suit #cadre{transition:transform .13s linear}
 #teinte{position:absolute;inset:0;mix-blend-mode:soft-light;pointer-events:none;opacity:0}
-#cadre{position:absolute;border-radius:16px;box-shadow:0 0 0 200vmax rgba(8,12,13,.66);pointer-events:none;--c:var(--doux)}
+#cadre{position:absolute;border-radius:16px;box-shadow:0 0 0 200vmax rgb(var(--noir)/.66);pointer-events:none;--c:var(--doux)}
 #cadre.apercu{--c:var(--viseur)}#cadre.direct{--c:var(--direct)}
 #cadre.direct::after{content:"";position:absolute;inset:0;border:3px solid var(--direct);border-radius:inherit}
 #coins{position:absolute;inset:0;width:100%;height:100%;overflow:visible;stroke:var(--c);transition:stroke .25s}
@@ -61,18 +66,18 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
   linear-gradient(90deg,transparent calc(33.33% - .5px),#fff8 0 calc(33.33% + .5px),transparent 0 calc(66.66% - .5px),#fff8 0 calc(66.66% + .5px),transparent 0),
   linear-gradient(transparent calc(33.33% - .5px),#fff8 0 calc(33.33% + .5px),transparent 0 calc(66.66% - .5px),#fff8 0 calc(66.66% + .5px),transparent 0)}
 .cadrage #tiers{opacity:1}
-#message{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px;text-align:center;background:#080c0d}
+#message{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px;text-align:center;background:rgb(var(--noir))}
 #message b{font-size:22px;font-weight:660;letter-spacing:-.01em}#message span{color:var(--doux);font-size:15px;max-width:32ch;text-wrap:balance}
 #dit.fini:empty{display:none}
 #avis{position:absolute;left:10px;right:10px;bottom:10px;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
-.conseil{pointer-events:auto;display:flex;align-items:center;gap:13px;max-width:430px;padding:11px 16px;border-radius:18px;background:rgba(14,20,22,.92);font-size:15px;text-align:left;line-height:1.35}
-.conseil svg{flex:none;width:28px;height:28px;fill:none;stroke:var(--viseur);stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-#veille{background:var(--viseur);color:var(--encre);font-weight:600}#veille svg{stroke:var(--encre)}
+.conseil{pointer-events:auto;display:flex;align-items:center;gap:13px;max-width:430px;padding:11px 16px;border-radius:18px;background:rgb(var(--fond-rvb)/.92);font-size:15px;text-align:left;line-height:1.35}
+.conseil svg{flex:none;width:28px;height:28px;fill:var(--viseur)}
+#veille{background:var(--viseur);color:var(--encre);font-weight:600}#veille svg{fill:var(--encre)}
 #veille:not([hidden])~#sens{display:none}
-#sens rect{transform-origin:12px 12px;animation:couche 3.2s ease-in-out infinite}
+#sens svg{animation:couche 3.2s ease-in-out infinite}
 @keyframes couche{0%,20%{transform:none}50%,85%{transform:rotate(-90deg)}100%{transform:none}}
 @media (orientation:landscape){#sens{display:none}}
-#dit{position:absolute;bottom:calc(100% + 8px);padding:9px 16px;border-radius:99px;background:rgba(14,20,22,.92);font-size:15px;font-weight:600;transition:opacity .3s}
+#dit{position:absolute;bottom:calc(100% + 8px);padding:9px 16px;border-radius:99px;background:rgb(var(--fond-rvb)/.92);font-size:15px;font-weight:600;transition:opacity .3s}
 #dit.fini{opacity:0}
 /* Console : le réglage ouvert, la rangée des réglages, les gestes */
 #console{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
@@ -80,10 +85,10 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 #panneau{height:92px;display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
 #panneau.choix{justify-content:center}
 #tete{display:flex;align-items:center;justify-content:center;gap:6px;height:44px}
-#tete button{min-width:44px;height:44px;padding:0 4px;border-radius:22px;font:600 15px/1 var(--chiffres);color:var(--texte);font-variant-numeric:tabular-nums}
+#tete button{min-width:44px;height:44px;padding:0 4px;border-radius:22px;font:600 15px/1 var(--police);color:var(--texte);font-variant-numeric:tabular-nums}
 #tete button span{display:grid;place-items:center;min-width:34px;height:34px;padding:0 7px;border-radius:17px;background:var(--plan);transition:background .15s}
 #tete button[aria-pressed=true]{color:var(--viseur)}#tete button[aria-pressed=true] span{background:var(--leve);min-width:44px;height:38px;border-radius:19px}
-#tete #valeur{font:640 23px/1 var(--chiffres);font-variant-numeric:tabular-nums;color:var(--viseur)}
+#tete #valeur{font:640 23px/1 var(--police);font-variant-numeric:tabular-nums;color:var(--viseur)}
 #tete #valeur.repos{color:var(--texte)}
 #regle{display:block;width:100%;height:48px;touch-action:none;cursor:ew-resize;border-radius:12px;-webkit-mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent);mask:linear-gradient(90deg,transparent,#000 28%,#000 72%,transparent)}
 #regle:focus-visible{outline:none;box-shadow:inset 0 -3px var(--viseur)}
@@ -96,7 +101,7 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 #liste .vignette canvas{display:block;width:96px;height:54px;border-radius:12px;background:var(--plan)}
 #liste .vignette[aria-pressed=true]{color:var(--viseur);background:none}#liste .vignette[aria-pressed=true] canvas{box-shadow:0 0 0 2.5px var(--viseur)}
 #reglages button{flex:none;min-width:70px;height:52px;padding:0 12px;border-radius:16px;background:var(--plan);font-size:13px;line-height:18px;color:var(--doux);white-space:nowrap;transition:background .15s}
-#reglages b{display:block;font:620 16px/20px var(--chiffres);font-variant-numeric:tabular-nums;color:var(--texte)}
+#reglages b{display:block;font:620 16px/20px var(--police);font-variant-numeric:tabular-nums;color:var(--texte)}
 #reglages .bouge b{color:var(--viseur)}
 #reglages button[aria-expanded=true]{background:var(--leve);color:var(--texte)}
 #gestes{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;justify-items:center;padding:2px 0}
@@ -119,7 +124,7 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 #noir b{position:absolute;width:7px;height:7px;border-radius:50%;background:var(--viseur);opacity:.5;transition:left 2s,top 2s;animation:souffle 4s ease-in-out infinite}
 #noir b.direct{background:var(--direct)}
 @keyframes souffle{50%{opacity:.16}}
-@media (prefers-reduced-motion:reduce){#paupiere,#sens rect,#noir b{animation:none}}
+@media (prefers-reduced-motion:reduce){#paupiere,#sens svg,#noir b{animation:none}}
 @media (orientation:landscape) and (max-height:520px){
   #accueil{display:grid;grid-template-columns:1fr 1.2fr;grid-auto-rows:min-content;column-gap:32px;align-content:center}
   #oeil{grid-row:1/9}#oeil svg{width:auto;height:52vh}
@@ -127,10 +132,12 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
   #studio{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 88px;gap:0 10px;padding:calc(8px + var(--st)) calc(8px + var(--sr)) calc(8px + var(--sb)) calc(8px + var(--sl))}
   #viseur{grid-area:1/1/4/2}
   #haut{grid-area:1/1/2/2;z-index:1;padding:10px 10px 0;pointer-events:none}#haut>*{pointer-events:auto}
-  #etat:not(.direct),#haut .rond:not([aria-pressed=true]){background:rgba(14,20,22,.78)}
+  #etat:not(.direct),#haut .rond:not([aria-pressed=true]){background:rgb(var(--fond-rvb)/.78)}
   #console{display:contents}
-  #tiroir{grid-area:3/1/4/2;z-index:1;margin:0 0 0;padding:26px 10px 8px;min-width:0;border-radius:0 0 22px 22px;background:linear-gradient(transparent,rgba(8,12,13,.82) 60%)}
+  #tiroir{grid-area:3/1/4/2;z-index:1;margin:0 0 0;padding:26px 10px 8px;min-width:0;border-radius:0 0 22px 22px;background:linear-gradient(transparent,rgb(var(--noir)/.82) 60%)}
   #panneau{height:88px}
+  /* Entre les boutons, le doigt atteint l'image. */
+  #tiroir,#panneau{pointer-events:none}#tiroir button,#regle{pointer-events:auto}
   #gestes{grid-area:1/2/4/3;grid-template:1fr auto 1fr/1fr;padding:4px 0}
   #gestes .cote{min-width:0}#pause{grid-row:2;width:76px;height:76px}#tourner{grid-row:1}#eteindre{grid-row:3}
   #avis{bottom:auto;top:64px;align-items:flex-start}#dit{position:static}
@@ -139,11 +146,18 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 </style>
 </head>
 <body>
+<!-- Phosphor, les mêmes dessins que sur le PC -->
+<svg hidden><symbol id="i-lampe" viewBox="0 0 256 256"><path d="M184 16H72Q65.2 16 60.6 20.6Q56 25.2 56 32V77.2Q56 80 56.9 82.5Q57.8 85 59.2 87L80 114.8V224Q80 230.8 84.6 235.4Q89.2 240 96 240H160Q166.8 240 171.4 235.4Q176 230.8 176 224V114.8L196.8 87Q198.2 85 199.1 82.5Q200 80 200 77.2V32Q200 25.2 195.4 20.6Q190.8 16 184 16ZM72 32H184V56H72ZM163.2 105Q161.8 107 160.9 109.5Q160 112 160 114.8V224H96V114.8Q96 112 95.1 109.5Q94.2 107 92.8 105L72 77.2V72H184V77.2ZM136 120V152Q136 155.2 133.6 157.6Q131.2 160 128 160Q124.8 160 122.4 157.6Q120 155.2 120 152V120Q120 116.8 122.4 114.4Q124.8 112 128 112Q131.2 112 133.6 114.4Q136 116.8 136 120Z"/></symbol>
+<symbol id="i-suivre" viewBox="0 0 256 256"><path d="M224 40V76Q224 79.2 221.6 81.6Q219.2 84 216 84Q212.8 84 210.4 81.6Q208 79.2 208 76V48H180Q176.8 48 174.4 45.6Q172 43.2 172 40Q172 36.8 174.4 34.4Q176.8 32 180 32H216Q219.2 32 221.6 34.4Q224 36.8 224 40ZM216 172Q212.8 172 210.4 174.4Q208 176.8 208 180V208H180Q176.8 208 174.4 210.4Q172 212.8 172 216Q172 219.2 174.4 221.6Q176.8 224 180 224H216Q219.2 224 221.6 221.6Q224 219.2 224 216V180Q224 176.8 221.6 174.4Q219.2 172 216 172ZM76 208H48V180Q48 176.8 45.6 174.4Q43.2 172 40 172Q36.8 172 34.4 174.4Q32 176.8 32 180V216Q32 219.2 34.4 221.6Q36.8 224 40 224H76Q79.2 224 81.6 221.6Q84 219.2 84 216Q84 212.8 81.6 210.4Q79.2 208 76 208ZM40 84Q43.2 84 45.6 81.6Q48 79.2 48 76V48H76Q79.2 48 81.6 45.6Q84 43.2 84 40Q84 36.8 81.6 34.4Q79.2 32 76 32H40Q36.8 32 34.4 34.4Q32 36.8 32 40V76Q32 79.2 34.4 81.6Q36.8 84 40 84ZM176 176Q176 176 176 176Q176 176 176 176Q174 176 172.4 175.1Q170.8 174.2 169.5 172.8Q162.5 163.2 151.6 157.6Q140.8 152 128 152Q115.2 152 104.4 157.6Q93.5 163.2 86.5 172.8Q85.2 174.2 83.6 175.1Q82 176 80 176Q76.8 176 74.4 173.6Q72 171.2 72 168Q72 166.8 72.4 165.5Q72.8 164.2 73.5 163.2Q79 156.2 85.8 150.8Q92.5 145.2 100.5 141.8L101 141.5Q95 136 91.5 128.4Q88 120.8 88 112Q88 95.5 99.8 83.8Q111.5 72 128 72Q144.5 72 156.2 83.8Q168 95.5 168 112Q168 120.8 164.5 128.4Q161 136 155 141.5Q163.2 145.2 170.1 150.6Q177 156 182.2 163V163.2Q183 164.2 183.5 165.5Q184 166.8 184 168Q184 171.2 181.6 173.6Q179.2 176 176 176ZM128 136Q138 136 145 129Q152 122 152 112Q152 102 145 95Q138 88 128 88Q118 88 111 95Q104 102 104 112Q104 122 111 129Q118 136 128 136Z"/></symbol>
+<symbol id="i-nuit" viewBox="0 0 256 256"><path d="M233.5 142.2Q232.5 141.2 231 140.6Q229.5 140 228 140Q227.2 140 226.6 140Q226 140 225.5 140.2Q219.8 142 213.2 143Q206.8 144 200 144Q181.8 144 165.8 137Q149.8 130.2 137.8 118.2Q125.8 106.2 119 90.2Q112 74.2 112 56Q112 49 113 42.5Q114 36 116 29.8L115.8 30.5Q116 30 116 29.4Q116 28.8 116 28Q116 24.8 113.8 22.4Q111.5 20 108 20Q107.5 20 106.9 20.1Q106.2 20.2 105.8 20.5Q89.5 25.5 76.1 35Q62.8 44.5 53 57.2L52.8 57.5Q43 70.2 37.5 86.2Q32 102.2 32 120Q32 141.5 40 160.5Q48.2 179.5 62.4 193.6Q76.5 207.8 95.5 215.8Q114.2 224 136 224Q136 224 136 224Q136 224 136 224Q136 224 136.1 224Q136.2 224 136.2 224Q154 224 169.9 218.4Q185.8 212.8 198.8 203H198.5Q211.5 193.2 221 180Q230.5 166.8 235.2 151L235.5 150.2Q235.8 149.8 235.8 149.1Q235.8 148.5 235.8 147.8Q235.8 146.2 235.1 144.8Q234.5 143.2 233.5 142.2ZM189 190.2Q178 198.8 164.5 203.4Q151 208 136 208Q117.8 208 101.8 201.2Q85.8 194.2 73.8 182.2Q61.8 170.2 54.8 154.2Q48 138.2 48 120Q48 105 52.8 91.5Q57.5 78 65.8 67Q72 59 79.8 52.5Q87.5 46 96.5 41.2L97 41Q96.5 44.5 96.2 48.2Q96 52 96 56Q96 77.5 104.2 96.5Q112.5 115.5 126.5 129.5Q140.5 143.5 159.5 151.8Q178.5 160 200 160Q204 160 207.9 159.8Q211.8 159.5 215.5 158.8L215 159Q210.2 168.5 203.8 176.2Q197.2 184 189 190.2Z"/></symbol>
+<symbol id="i-tourner" viewBox="0 0 256 256"><path d="M208 56H180.2L166.8 35.5Q165.5 34 163.8 33Q162 32 160 32H96Q94 32 92.2 33Q90.5 34 89.2 35.5L75.8 56H48Q38 56 31 63Q24 70 24 80V192Q24 202 31 209Q38 216 48 216H208Q218 216 225 209Q232 202 232 192V80Q232 70 225 63Q218 56 208 56ZM216 192Q216 195.2 213.6 197.6Q211.2 200 208 200H48Q44.8 200 42.4 197.6Q40 195.2 40 192V80Q40 76.8 42.4 74.4Q44.8 72 48 72H80Q80 72 80 72Q80 72 80 72Q82 72 83.8 71Q85.5 70 86.8 68.5L100.2 48H155.8L169.2 68.5Q170.5 70 172.2 71Q174 72 176 72Q176 72 176 72Q176 72 176 72H208Q211.2 72 213.6 74.4Q216 76.8 216 80ZM176 96V120Q176 123.2 173.6 125.6Q171.2 128 168 128H144Q140.8 128 138.4 125.6Q136 123.2 136 120Q136 116.8 138.4 114.4Q140.8 112 144 112H149.2Q145 108.2 139.5 106.1Q134 104 128 104Q122.5 104 117.6 105.8Q112.8 107.5 108.8 110.5Q107.8 111.2 106.5 111.6Q105.2 112 104 112Q100.8 112 98.4 109.6Q96 107.2 96 104Q96 102 96.9 100.4Q97.8 98.8 99.2 97.5Q105.2 93.2 112.5 90.6Q119.8 88 128 88Q137.2 88 145.5 91.2Q153.8 94.5 160 100.2V96Q160 92.8 162.4 90.4Q164.8 88 168 88Q171.2 88 173.6 90.4Q176 92.8 176 96ZM158.5 155.2Q159.2 156.2 159.6 157.5Q160 158.8 160 160Q160 162 159.1 163.6Q158.2 165.2 156.8 166.5Q150.8 170.8 143.5 173.4Q136.2 176 128 176Q118.8 176 110.5 172.8Q102.2 169.5 96 163.8V168Q96 171.2 93.6 173.6Q91.2 176 88 176Q84.8 176 82.4 173.6Q80 171.2 80 168V144Q80 140.8 82.4 138.4Q84.8 136 88 136H112Q115.2 136 117.6 138.4Q120 140.8 120 144Q120 147.2 117.6 149.6Q115.2 152 112 152H106.8Q111 155.8 116.5 157.9Q122 160 128 160Q133.5 160 138.4 158.2Q143.2 156.5 147.2 153.5Q148.2 152.8 149.5 152.4Q150.8 152 152 152Q154 152 155.6 152.9Q157.2 153.8 158.5 155.2Z"/></symbol>
+<symbol id="i-doigt" viewBox="0 0 256 256"><path d="M56 76Q56 63.5 60.8 52.8Q65.5 41.8 73.6 33.6Q81.8 25.5 92.8 20.8Q103.5 16 116 16Q128.5 16 139.2 20.8Q150.2 25.5 158.4 33.6Q166.5 41.8 171.2 52.8Q176 63.5 176 76Q176 79.2 173.6 81.6Q171.2 84 168 84Q164.8 84 162.4 81.6Q160 79.2 160 76Q160 57.8 147.1 44.9Q134.2 32 116 32Q97.8 32 84.9 44.9Q72 57.8 72 76Q72 79.2 69.6 81.6Q67.2 84 64 84Q60.8 84 58.4 81.6Q56 79.2 56 76ZM196 120Q196 120 196 120Q196 120 196 120Q192.2 120 188.9 120.9Q185.5 121.8 182.5 123.5H182.8Q179.8 115 172.5 109.5Q165.2 104 156 104Q152.8 104 149.6 104.8Q146.5 105.5 143.8 106.8H144V76Q144 64.5 135.8 56.2Q127.5 48 116 48Q104.5 48 96.2 56.2Q88 64.5 88 76V156L84.2 149.8Q80.5 143.5 74.1 139.8Q67.8 136 60 136Q48.2 136 40.1 144.1Q32 152.2 32 164Q32 167.8 33 171.4Q34 175 35.8 178.2V178L65 228Q66 230 68 231.2Q70 232.5 72.2 232.5Q75.5 232.5 77.9 230.1Q80.2 227.8 80.2 224.5Q80.2 223.2 79.9 222.1Q79.5 221 78.8 220H79L49.5 170Q48.8 168.8 48.4 167.1Q48 165.5 48 163.8Q48 158.8 51.5 155.2Q55 151.8 60 151.8Q63.2 151.8 66 153.5Q68.8 155.2 70.2 158H70.5V158.2L89.2 188.2Q90.2 190 92 191Q93.8 192 96 192Q99.2 192 101.6 189.6Q104 187.2 104 184Q104 184 104 184Q104 184 104 184V76Q104 71 107.5 67.5Q111 64 116 64Q121 64 124.5 67.5Q128 71 128 76V144Q128 147.2 130.4 149.6Q132.8 152 136 152Q139.2 152 141.6 149.6Q144 147.2 144 144V132Q144 127 147.5 123.5Q151 120 156 120Q161 120 164.5 123.5Q168 127 168 132V152Q168 155.2 170.4 157.6Q172.8 160 176 160Q179.2 160 181.6 157.6Q184 155.2 184 152V148Q184 143 187.5 139.5Q191 136 196 136Q201 136 204.5 139.5Q208 143 208 148V184Q208 200.2 204.5 210.2Q201 220.2 200.8 220.5Q200.5 221.2 200.2 222.1Q200 223 200 224Q200 226.2 201.2 228.2Q202.5 230.2 204.2 231.2H204.5Q205.2 231.5 206.1 231.8Q207 232 208 232Q208 232 208 232Q208 232 208 232Q208 232 208 232Q208 232 208 232Q210.2 232 212.2 230.8Q214.2 229.5 215.2 227.8V227.5Q215.5 227 219.8 215.1Q224 203.2 224 184V148Q224 136.5 215.8 128.2Q207.5 120 196 120Q196 120 196 120Q196 120 196 120Z"/></symbol>
+<symbol id="i-telephone" viewBox="0 0 256 256"><path d="M176 16H80Q70 16 63 23Q56 30 56 40V216Q56 226 63 233Q70 240 80 240H176Q186 240 193 233Q200 226 200 216V40Q200 30 193 23Q186 16 176 16ZM72 64H184V192H72ZM80 32H176Q179.2 32 181.6 34.4Q184 36.8 184 40V48H72V40Q72 36.8 74.4 34.4Q76.8 32 80 32ZM176 224H80Q76.8 224 74.4 221.6Q72 219.2 72 216V208H184V216Q184 219.2 181.6 221.6Q179.2 224 176 224Z"/></symbol></svg>
 <div id="studio" hidden>
   <div id="haut">
     <div id="etat"><i></i><span role="status"></span><div id="mesure"></div></div>
-    <button id="lampe" class="rond" aria-pressed="false" aria-label="Lampe" hidden><svg class="t" viewBox="0 0 24 24"><path d="M13 2 5 13.5h6L10 22l9-12.5h-6.5z"/></svg></button>
-    <button id="suivre" class="rond" aria-pressed="false" aria-label="Suivre mon visage"><svg class="t" viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 16.5a4.3 4.3 0 0 1 8 0"/><circle cx="12" cy="10" r="2.7"/></svg></button>
+    <button id="lampe" class="rond" aria-pressed="false" aria-label="Lampe" hidden><svg class="t" aria-hidden="true"><use href="#i-lampe"/></svg></button>
+    <button id="suivre" class="rond" aria-pressed="false" aria-label="Suivre mon visage"><svg class="t" aria-hidden="true"><use href="#i-suivre"/></svg></button>
   </div>
   <div id="viseur">
     <video id="vue" playsinline muted autoplay></video>
@@ -152,8 +166,8 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
     <div id="message" hidden><b></b><span></span></div>
     <div id="avis">
       <div id="dit" class="fini" role="status"></div>
-      <button id="veille" class="conseil" hidden><svg viewBox="0 0 24 24"><path d="M9 11.5V5.2a1.7 1.7 0 0 1 3.4 0V10l5 1.2a2.2 2.2 0 0 1 1.7 2.5l-.7 4.1A3.8 3.8 0 0 1 14.7 21H12a4 4 0 0 1-3.1-1.5L5.3 15a1.6 1.6 0 0 1 2.3-2.2z"/></svg><span></span></button>
-      <button id="sens" class="conseil" aria-label="Masquer le conseil : couche le téléphone"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.2"/></svg><span>Couche le téléphone, sans verrou de rotation : image bien plus nette.</span></button>
+      <button id="veille" class="conseil" hidden><svg aria-hidden="true"><use href="#i-doigt"/></svg><span></span></button>
+      <button id="sens" class="conseil" aria-label="Masquer le conseil : couche le téléphone"><svg aria-hidden="true"><use href="#i-telephone"/></svg><span>Couche le téléphone, sans verrou de rotation : image bien plus nette.</span></button>
     </div>
   </div>
   <div id="console">
@@ -162,16 +176,16 @@ svg.t{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stro
       <div id="reglages" class="rangee"></div>
     </div>
     <div id="gestes">
-      <button id="eteindre" class="cote"><i><svg class="t" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg></i>Écran noir</button>
+      <button id="eteindre" class="cote"><i><svg class="t" aria-hidden="true"><use href="#i-nuit"/></svg></i>Écran noir</button>
       <button id="pause" aria-pressed="false" aria-label="Pause"><svg class="couper" viewBox="0 0 24 24"><path d="M7.5 5v14M16.5 5v14" stroke-width="4.4" stroke-linecap="round"/></svg><svg class="lire" viewBox="0 0 24 24"><path d="M8 5.2v13.6L19 12z"/></svg></button>
-      <button id="tourner" class="cote"><i><svg class="t" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.3l1.7-1.8M20 20v-4.5h-4.5"/></svg></i>Retourner</button>
+      <button id="tourner" class="cote"><i><svg class="t" aria-hidden="true"><use href="#i-tourner"/></svg></i>Retourner</button>
     </div>
   </div>
 </div>
 <main id="accueil">
   <div id="oeil"><svg viewBox="0 0 120 120" aria-hidden="true">
-    <g fill="none" stroke="#f5c531" stroke-width="3.4" stroke-linecap="round"><path d="M8 30V16a8 8 0 0 1 8-8h14M90 8h14a8 8 0 0 1 8 8v14M112 90v14a8 8 0 0 1-8 8H90M30 112H16a8 8 0 0 1-8-8V90"/></g>
-    <g id="paupiere"><path d="M22 60c10-17 23-25 38-25s28 8 38 25c-10 17-23 25-38 25S32 77 22 60z" fill="#eaf0ef"/><circle cx="60" cy="60" r="17" fill="#0e1416"/><circle cx="66" cy="54" r="5" fill="#eaf0ef"/></g>
+    <g fill="none" stroke="var(--viseur)" stroke-width="3.4" stroke-linecap="round"><path d="M8 30V16a8 8 0 0 1 8-8h14M90 8h14a8 8 0 0 1 8 8v14M112 90v14a8 8 0 0 1-8 8H90M30 112H16a8 8 0 0 1-8-8V90"/></g>
+    <g id="paupiere"><path d="M22 60c10-17 23-25 38-25s28 8 38 25c-10 17-23 25-38 25S32 77 22 60z" fill="var(--texte)"/><circle cx="60" cy="60" r="17" fill="var(--fond)"/><circle cx="66" cy="54" r="5" fill="var(--texte)"/></g>
   </svg></div>
   <h1 id="titre">Ce téléphone devient la caméra du PC</h1>
   <p id="texte">L'image va directement à ton PC, sans passer par internet.</p>
@@ -470,7 +484,7 @@ const KNOBS = {
   look: { name: 'Rendu', list: () => looks.map(([n, l]) => [n, same(l), () => ask({ look: l }), l]) },
   back: { name: 'Fond', list: () => [['Réel', 'None'], ['Doux', 'Soft'], ['Flou', 'Strong'], ...(want.picture ? [['Image', 'Picture']] : [])].map(([n, b]) => [n, want.back === b, () => { if (b !== 'None') tell('Fond appliqué sur le PC'); ask({ back: b }); }]) },
   cam: { name: 'Objectif', when: () => cams.length > 1, list: () => cams.map(c => [c.label, c.id === open, () => { if (c.id !== open) ask({ cam: c.id }); }]) },
-  scene: { name: 'Scènes', when: () => want.scenes?.some(Boolean), list: () => want.scenes.flatMap((on, i) => on ? [['Scène ' + (i + 1), want.scene === i, () => ask({ scene: i })]] : []) },
+  scene: { name: 'Scènes', when: () => want.scenes?.some(Boolean), list: () => want.scenes.flatMap((name, i) => name ? [[name, want.scene === i, () => ask({ scene: i })]] : []) },
   ev: { name: 'Exposition', when: () => range(caps().exposureCompensation), bounds: () => range(caps().exposureCompensation) || [-2, 2], step: 0.1, big: 10, px: 9, stops: [0], rest: 0, get: () => want.ev, put: v => ({ ev: v }), text: v => (v > 0 ? '+' : v < 0 ? '−' : '') + comma(Math.abs(v)) },
   focus: { name: 'Netteté', when: () => caps().focusMode?.includes('manual') && range(caps().focusDistance), log: true, bounds: () => { const [a, b] = range(caps().focusDistance) || [0.1, 5]; return [Math.max(a, 0.05), Math.min(b, 10)]; }, step: 0.05, big: 20, px: 90, stops: [], rest: null, get: () => want.focus ?? null, put: v => ({ focus: v ?? 0 }), text: v => v == null ? 'Auto' : comma(v, 2) + ' m' },
   white: { name: 'Blancs', when: () => caps().whiteBalanceMode?.includes('manual') && range(caps().colorTemperature), bounds: () => range(caps().colorTemperature) || [2500, 8000], step: 100, big: 10, px: 8, stops: [], rest: null, get: () => want.white ?? null, put: v => ({ white: v ?? 0 }), text: v => v == null ? 'Auto' : Math.round(v / 100) * 100 + ' K' },
@@ -490,10 +504,11 @@ function send(o) { if (queued) return void Object.assign(queued, o); queued = { 
 function turn(k, v) {
   const n = KNOBS[k];
   if (v != null) { const [lo, hi] = n.bounds(); v = Math.min(hi, Math.max(lo, v)); }
+  if (k === 'zoom') { const o = want.zoom ?? 1, z = Math.max(1, v / o); if (crop()) guess(z / (turn.z ?? Math.max(1, (want.scale || 1) / o))); turn.z = z; clearTimeout(turn.t); turn.t = setTimeout(() => turn.z = null, 500); }
   local[k] = { v, until: Date.now() + 500 };
   // Les réglages de rendu partent ensemble : l'état local doit déjà contenir le dernier.
   const o = n.put(v); if (o.look) want.look = o.look;
-  send(o); cells(); panel();
+  send(o); cells(); panel(); if (k === 'zoom') frame();
 }
 
 function cells() {
@@ -556,7 +571,9 @@ function panel() {
 }
 
 /* La bague : des graduations qui glissent sous un repère fixe. */
+let ink;
 function ruler(n, v) {
+  ink ??= Object.fromEntries(['texte', 'doux', 'fin', 'viseur'].map(k => [k, getComputedStyle(document.documentElement).getPropertyValue('--' + k)]));
   const c = $('regle'), d = Math.min(devicePixelRatio || 1, 3), w = c.clientWidth, h = c.clientHeight;
   if (!w) return;
   if (c.width !== Math.round(w * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
@@ -570,10 +587,10 @@ function ruler(n, v) {
     if (p < 0 || p > w || (!big && p - last < 5)) continue;
     last = p;
     const stop = n.stops.some(s => Math.abs(s - u) < n.step / 2);
-    g.strokeStyle = stop ? '#eaf0ef' : big ? '#a3b1b1' : '#4c5b60'; g.lineWidth = big || stop ? 2 : 1.5;
+    g.strokeStyle = stop ? ink.texte : big ? ink.doux : ink.fin; g.lineWidth = big || stop ? 2 : 1.5;
     g.beginPath(); g.moveTo(p, h - 6); g.lineTo(p, h - (big || stop ? 24 : i % 5 === 0 ? 18 : 14)); g.stroke();
   }
-  g.strokeStyle = '#f5c531'; g.lineWidth = 3.5; g.globalAlpha = v == null ? .45 : 1;
+  g.strokeStyle = ink.viseur; g.lineWidth = 3.5; g.globalAlpha = v == null ? .45 : 1;
   g.beginPath(); g.moveTo(w / 2, h - 4); g.lineTo(w / 2, 8); g.stroke(); g.globalAlpha = 1;
   c.setAttribute('aria-label', n.name); c.setAttribute('aria-valuemin', lo); c.setAttribute('aria-valuemax', hi); c.setAttribute('aria-valuenow', at); c.setAttribute('aria-valuetext', n.text(v));
 }
@@ -620,10 +637,20 @@ setInterval(thumbs, 700);
 
 /* Le viseur : l'image est posée pour que le cadre envoyé remplisse la place, avec ce qui l'entoure en plus sombre. */
 let fit = null;
+/* Le PC ne renvoie le cadre que dix fois par seconde : pendant un geste, on le calcule ici comme `Crop::new`. */
+const crop = () => local.crop?.until > Date.now() ? local.crop.v : want.crop;
+const at = i => { const c = crop(), room = 1000 - c[i + 2]; return room > 4 ? c[i] / room * 2 - 1 : 0; };
+function guess(k, pan) {
+  const c = crop();
+  if (!c) return;
+  pan ??= [at(0), at(1)];
+  const size = [2, 3].map(i => Math.min(1000, c[i] / k));
+  local.crop = { v: [...size.map((s, i) => (1000 - s) * (pan[i] + 1) / 2), ...size], until: Date.now() + 350 };
+}
 function frame() {
   const v = $('vue'), W = $('viseur').clientWidth, H = $('viseur').clientHeight, w = v.videoWidth, h = v.videoHeight;
   if (!w || !W) return;
-  const [x, y, cw, ch] = (want.crop || [0, 0, 1000, 1000]).map((n, i) => n / 1000 * (i % 2 ? h : w));
+  const [x, y, cw, ch] = (crop() || [0, 0, 1000, 1000]).map((n, i) => n / 1000 * (i % 2 ? h : w));
   const k = Math.min(W / cw, H / ch), fw = cw * k, fh = ch * k, left = (W - fw) / 2, m = want.mirror;
   // Un conseil affiché ne doit pas recouvrir le cadre s'il reste de la place au-dessus.
   const low = innerHeight > innerWidth ? $('avis').offsetHeight + 20 : 0, top = Math.max(0, Math.min((H - fh) / 2, H - fh - low));
@@ -638,14 +665,13 @@ function frame() {
 }
 $('vue').onresize = $('vue').onloadedmetadata = frame;
 new ResizeObserver(() => { frame(); panel(); }).observe($('viseur'));
-function studio() { if ($('studio').hidden) return; cells(); panel(); frame(); }
+function studio() { if ($('studio').hidden) return; $('viseur').classList.toggle('suit', !!want.auto); cells(); panel(); frame(); }
 
 /* Dans l'image : un doigt déplace le cadre, deux doigts zooment, deux tapes remettent à zéro. */
 {
   const s = $('viseur'), f = new Map();
   let pan, gap, zoom, tap = 0, moved;
   const spread = () => { const [a, b] = [...f.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
-  const at = i => { const room = 1000 - want.crop[i + 2]; return room > 4 ? want.crop[i] / room * 2 - 1 : 0; };
   s.onpointerdown = e => { if (e.target.closest('.conseil') || !want.crop) return; s.setPointerCapture(e.pointerId); f.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = f.size > 1; pan = null; if (f.size === 2) { gap = spread(); zoom = val('zoom'); } };
   s.onpointermove = e => {
     const p = f.get(e.pointerId); if (!p || !want.crop || !fit) return;
@@ -656,9 +682,9 @@ function studio() { if ($('studio').hidden) return; cells(); panel(); frame(); }
     if (f.size === 2) return void turn('zoom', zoom * spread() / gap);
     if (f.size > 2) return;
     pan ??= [at(0), at(1)];
-    const go = (i, d, size) => { const room = 1 - want.crop[i + 2] / 1000; if (room > .004) pan[i] = Math.min(1, Math.max(-1, pan[i] - d / size / room * 2)); };
+    const go = (i, d, size) => { const room = 1 - crop()[i + 2] / 1000; if (room > .004) pan[i] = Math.min(1, Math.max(-1, pan[i] - d / size / room * 2)); };
     go(0, want.mirror ? -dx : dx, fit.k); go(1, dy, fit.l);
-    send({ pan });
+    guess(1, pan); send({ pan }); frame();
   };
   s.onpointerup = s.onpointercancel = e => {
     if (!f.delete(e.pointerId)) return;

@@ -9,6 +9,7 @@ mod net;
 mod pace;
 mod rtc;
 mod screen;
+mod theme;
 mod ui;
 mod video;
 mod web;

@@ -27,6 +27,8 @@ pub struct Look {
 /// Tout ce qui fait une prise de vue, à rappeler d'un geste.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    #[serde(default)]
+    pub name: String,
     pub cam: String,
     pub framing: Framing,
     pub zoom: f32,
@@ -44,6 +46,9 @@ pub struct Scene {
     pub optic: f32,
 }
 fn one() -> f32 { 1.0 }
+impl Scene {
+    pub fn title(&self, i: usize) -> String { if self.name.trim().is_empty() { format!("Scène {}", i + 1) } else { self.name.trim().into() } }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,6 +70,11 @@ pub struct Config {
     pub back: Back,
     pub glow: f32,
     pub scenes: [Option<Scene>; 3],
+    /// La fenêtre se rouvre comme on l'a laissée : taille, plein écran, panneau et onglet.
+    pub window: [f32; 2],
+    pub maximized: bool,
+    pub panel: bool,
+    pub tab: u8,
     pub mic: bool,
     /// Retire les bruits de fond du micro.
     pub quiet: bool,
@@ -74,7 +84,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), back: Back::None, glow: 0.0, scenes: [None, None, None], mic: false, quiet: false, paired: false, firewall_done: false }
+        Config { token: String::new(), port: 7443, height: 1080, fps: 30, mirror: false, framing: Framing::Fill, zoom: 1.0, pan: [0.0; 2], cam: String::new(), auto: false, look: Look::default(), back: Back::None, glow: 0.0, scenes: [None, None, None], window: [1280.0, 780.0], maximized: false, panel: true, tab: 0, mic: false, quiet: false, paired: false, firewall_done: false }
     }
 }
 impl Config {
@@ -237,6 +247,8 @@ pub struct Hub {
     pub pw_tx: Mutex<Option<pipewire::channel::Sender<()>>>,
     pub egui: Mutex<Option<egui::Context>>,
     sent: Mutex<String>,
+    /// Dernier cadre annoncé au téléphone depuis une image, et quand.
+    told: Mutex<(Instant, Option<[u32; 4]>)>,
     pub sound: Mutex<crate::mic_pw::Sound>,
     /// Image d'arrière-plan choisie.
     pub picture: Mutex<Option<Arc<image::RgbImage>>>,
@@ -276,6 +288,8 @@ impl Hub {
         if ![720, 1080, 2160].contains(&cfg.height) { cfg.height = 1080 }
         if ![30, 60].contains(&cfg.fps) { cfg.fps = 30 }
         cfg.zoom = if cfg.zoom.is_finite() { cfg.zoom.clamp(1.0, 5.0) } else { 1.0 };
+        let ok = |v: f32, lo: f32| if v.is_finite() { v.clamp(lo, 8000.0) } else { lo };
+        cfg.window = [ok(cfg.window[0], 800.0), ok(cfg.window[1], 600.0)];
         let hub = Self::with(cfg);
         hub.save();
         hub
@@ -293,6 +307,7 @@ impl Hub {
             pw_tx: Mutex::new(None),
             egui: Mutex::new(None),
             sent: Mutex::new(String::new()),
+            told: Mutex::new((Instant::now(), None)),
             sound: Default::default(),
             picture: Default::default(),
             thumb: Default::default(),
@@ -332,6 +347,7 @@ impl Hub {
     pub fn keep(&self, i: usize) {
         self.update(|s| {
             let mut n = s.scene();
+            n.name = s.cfg.scenes[i].as_ref().map(|o| o.name.clone()).unwrap_or_default();
             if n.cam.is_empty() { if let Some(p) = &s.phone { n.cam = p.cam.clone() } }
             s.cfg.scenes[i] = Some(n);
         });
@@ -384,10 +400,8 @@ impl Hub {
             let s = self.get();
             let (w, h, fps) = s.cfg.film();
             let live = s.live_wanted();
-            // Zone de son image que voient les applications, en millièmes : il la montre dans son viseur.
-            let part = |v: u32, n: u32| (v as f32 / n.max(1) as f32 * 1000.0).round() as u32;
-            let scenes = [0, 1, 2].map(|i| s.cfg.scenes[i].is_some());
-            let crop = s.cropped.filter(|_| live).map(|(c, (w, h))| [part(c.x, w), part(c.y, h), part(c.w, w), part(c.h, h)]);
+            let scenes = [0, 1, 2].map(|i| s.cfg.scenes[i].as_ref().map(|n| n.title(i)));
+            let crop = s.part().filter(|_| live);
             serde_json::json!({"t": "set", "live": live, "used": s.in_use(), "cam": s.cfg.cam, "w": w, "h": h, "fps": fps, "kbps": s.cfg.kbps(), "paused": s.paused, "auto": s.cfg.auto,
                 "zoom": s.lens.zoom, "ev": s.lens.ev, "torch": s.lens.torch, "lock": s.lens.lock, "focus": s.lens.focus, "white": s.lens.white,
                 "scale": s.scale(), "range": s.range(), "crop": crop, "mirror": s.cfg.mirror, "look": s.cfg.look, "back": s.cfg.back, "picture": picture,
@@ -416,8 +430,10 @@ impl Hub {
         if let Some(tx) = &*self.pw_tx.lock().unwrap() {
             let _ = tx.send(());
         }
-        // Le viseur du téléphone suit le cadre.
-        self.sync(false);
+        // Le viseur du téléphone suit le cadre, sans lui écrire à chaque image.
+        let part = self.get().part();
+        let late = { let mut t = self.told.lock().unwrap(); let late = t.1 != part && t.0.elapsed() >= Duration::from_millis(100); if late { *t = (Instant::now(), part) } late };
+        if late { self.sync(false) }
         self.repaint();
     }
     pub fn clear(&self) {
@@ -475,16 +491,21 @@ impl State {
         (self.cfg.auto, self.cfg.zoom, self.cfg.pan) = (false, 1.0, [0.0; 2]);
         if self.lens.zoom.is_some() { self.lens.zoom = Some(1.0) }
     }
+    /// Zone de l'image du téléphone que voient les applications, en millièmes : il la montre dans son viseur.
+    fn part(&self) -> Option<[u32; 4]> {
+        let part = |v: u32, n: u32| (v as f32 / n.max(1) as f32 * 1000.0).round() as u32;
+        self.cropped.map(|(c, (w, h))| [part(c.x, w), part(c.y, h), part(c.w, w), part(c.h, h)])
+    }
     pub fn scene(&self) -> Scene {
         let c = &self.cfg;
-        Scene { cam: c.cam.clone(), framing: c.framing, zoom: c.zoom, pan: c.pan, mirror: c.mirror, auto: c.auto, look: c.look, back: c.back, glow: c.glow, optic: self.optic() }
+        Scene { name: String::new(), cam: c.cam.clone(), framing: c.framing, zoom: c.zoom, pan: c.pan, mirror: c.mirror, auto: c.auto, look: c.look, back: c.back, glow: c.glow, optic: self.optic() }
     }
     /// La scène qui correspond à la vue actuelle. Une scène qui suit les visages n'a pas de cadre fixe à comparer.
     pub fn current(&self) -> Option<usize> {
         let cam = self.phone.as_ref().map_or("", |p| &p.cam);
         let now = self.scene();
         self.cfg.scenes.iter().position(|s| s.as_ref().is_some_and(|s| {
-            let mut n = Scene { cam: s.cam.clone(), ..now.clone() };
+            let mut n = Scene { name: s.name.clone(), cam: s.cam.clone(), ..now.clone() };
             if s.auto { (n.zoom, n.pan) = (s.zoom, s.pan) }
             (s.cam == now.cam || s.cam == cam) && *s == n
         }))
@@ -584,6 +605,10 @@ mod tests {
         assert_eq!(h.get().current(), None, "le cadre a bougé");
         assert!(a(r#"{"look":{"warm":1}}"#).look.is_some_and(|l| l.warm == 1.0 && l.light == 0.0));
         assert!(serde_json::from_str::<Ask>(r#"{"back":"Lune"}"#).is_err());
+        let mut n = h.get().scene();
+        assert_eq!(n.title(1), "Scène 2");
+        n.name = "  Bureau ".into();
+        assert_eq!(n.title(1), "Bureau");
         let old = r#"{"cam":"","framing":"Fill","zoom":1.0,"pan":[0,0],"mirror":false,"auto":false,"look":{}}"#;
         assert_eq!(serde_json::from_str::<Scene>(old).unwrap().optic, 1.0, "scène d'une version précédente");
     }

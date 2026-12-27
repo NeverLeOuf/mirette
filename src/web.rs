@@ -4,6 +4,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::{Duration, Instant}};
 
 const PAGE: &str = include_str!("../web/index.html");
+const FONT: &[u8] = include_bytes!("../assets/inter-page.woff2");
 const ICON: &[u8] = include_bytes!("../assets/icone-180.png");
 const MANIFEST: &str = r##"{"name":"Mirette","short_name":"Mirette","start_url":"/","display":"standalone","background_color":"#0e1416","theme_color":"#0e1416","icons":[{"src":"/icon.png","sizes":"180x180","type":"image/png"}]}"##;
 
@@ -93,7 +94,8 @@ fn same(a: &str, b: &str) -> bool {
 
 fn answer(hub: &Arc<Hub>, r: &Req) -> (&'static str, &'static str, Vec<u8>) {
     match (r.method.as_str(), r.path.as_str()) {
-        ("GET", "/") => ("200 OK", "text/html; charset=utf-8", PAGE.into()),
+        ("GET", "/") => ("200 OK", "text/html; charset=utf-8", crate::theme::page(PAGE).into()),
+        ("GET", "/inter.woff2") => ("200 OK", "font/woff2", FONT.into()),
         ("GET", "/icon.png") => ("200 OK", "image/png", ICON.into()),
         ("GET", "/manifest.json") => ("200 OK", "application/manifest+json", MANIFEST.into()),
         ("POST", "/offer") => {
@@ -126,7 +128,7 @@ fn serve(hub: &Arc<Hub>, cfg: Arc<rustls::ServerConfig>, mut tcp: TcpStream) -> 
     let mut s = rustls::Stream::new(&mut conn, &mut tcp);
     let Some(r) = read(&mut s) else { return Ok(()) };
     let (code, kind, body) = answer(hub, &r);
-    write!(s, "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n", body.len())?;
+    write!(s, "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n", body.len(), if kind == "font/woff2" { "max-age=604800" } else { "no-store" })?;
     s.write_all(&body)?;
     s.conn.send_close_notify();
     s.flush()
